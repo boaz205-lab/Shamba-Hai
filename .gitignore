@@ -39,3 +39,7 @@ pip-wheel-metadata/
 .idea/
 *.swp
 *.swo
+
+.env
+node_modules/
+*.db
