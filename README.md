@@ -61,7 +61,3 @@ Shamba-Hai/
 | Port 8000 already in use | Use `--port 8001` |
 | Phone cannot reach the backend | Same Wi-Fi, use your computer's local IP, and allow Python through the firewall |
 | `.env` shows up in `git status` | Add it to `.gitignore`, then run `git rm --cached backend/.env` |
-
-## Next
-
-Phase 0, Action 4: frontend skeleton (React + Vite + Tailwind + PWA).
