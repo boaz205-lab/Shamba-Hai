@@ -4,14 +4,13 @@ import os, shutil, uuid
 from fastapi import UploadFile, File, Form
 import orchestrator
 
-from modules.weather.routes import router as weather_router
+from agents.weather.routes import router as weather_router
 
 app = FastAPI(title="Shamba-Hai")
 
 
 @app.get("/health")
 def health():
-<<<<<<< Updated upstream
     return{"status":"ok"}
 
 
@@ -25,8 +24,8 @@ async def ask(question: str = Form(...), photo: UploadFile | None = File(None)):
         with open(path, "wb") as f:
             shutil.copyfileobj(photo.file, f)
     farm = {"crop": "tomato", "location": "Rongo"}  # temporary, replace with the saved profile
-    return orchestrator.run(question, farm, path)
-=======
+    return await orchestrator.run(question, farm, path)
+
     return {"status": "ok"}
 
 
