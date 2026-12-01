@@ -2,7 +2,7 @@
 from fastapi import APIRouter, HTTPException, Query
 import httpx
 
-from modules.weather.service import get_weather
+from agents.weather.service import get_weather
 
 # Create weather router
 router = APIRouter(
