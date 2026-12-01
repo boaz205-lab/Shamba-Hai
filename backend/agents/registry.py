@@ -1,5 +1,4 @@
-from agents.weather import service as weather
-from schema import AgentResult
+from agents.weather import agent as weather
 
 REGISTRY = {
     "weather": weather.run,
