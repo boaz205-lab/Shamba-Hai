@@ -244,7 +244,7 @@ function App() {
   async function send(e: FormEvent) {
     e.preventDefault();
     const text = draft.trim();
-    if (!text && !imageFile && !audioBlob) return;
+    if (!text && !imageFile) return;
 
     const userText =
       text ||
@@ -252,9 +252,7 @@ function App() {
         ? lang === "sw"
           ? `[Picha imepakiwa${selectedCrop ? `: ${selectedCrop}` : ""}]`
           : `[Image uploaded${selectedCrop ? `: ${selectedCrop}` : ""}]`
-        : lang === "sw"
-        ? "[Ujumbe wa sauti umetumwa]"
-        : "[Voice recording attached]");
+        : "");
 
     const userMsg: Message = {
       id: `u_${Date.now()}`,
@@ -269,47 +267,27 @@ function App() {
 
     try {
       const formData = new FormData();
-      if (farm.farmerId !== null) {
-        formData.append("farmer_id", String(farm.farmerId));
-      }
-      formData.append("language", lang);
-      formData.append("text_query", text);
-      formData.append("crop_hint", selectedCrop);
-      if (imageFile) formData.append("image_file", imageFile);
-      if (audioBlob) formData.append("audio_file", audioBlob, "voice.webm");
+      formData.append("question", text || userText);
+      if (imageFile) formData.append("photo", imageFile);
 
-      const res = await fetch("/api/v1/consult", {
+      const res = await fetch("/ask", {
         method: "POST",
         body: formData,
       });
 
       if (!res.ok) throw new Error("Backend unavailable");
       const data = await res.json();
+      if (typeof data.answer !== "string") {
+        throw new Error("Unexpected response from the advisor");
+      }
       setBackend("online");
-
-      const diagnosis: DiagnosisDetail = {
-        crop: data.detected_crop || selectedCrop || "Crop",
-        condition: data.diagnosis?.condition || "",
-        confidence: Number(data.diagnosis?.confidence ?? 0),
-        escalateToExpert: Boolean(data.diagnosis?.escalate_to_expert),
-        escalationReason: data.diagnosis?.escalation_reason,
-        treatment: data.advisory?.treatment || "",
-        prevention: data.advisory?.prevention || "",
-        weatherTip: data.alerts?.weather || "",
-        marketTip: data.alerts?.market_insight || "",
-      };
-
-      const summaryText = [diagnosis.condition, diagnosis.treatment]
-        .filter(Boolean)
-        .join(": ");
 
       setMessages((prev) => [
         ...prev,
         {
           id: `a_${Date.now()}`,
           role: "advisor",
-          text: summaryText || (lang === "sw" ? "Jibu limepokelewa." : "Response received."),
-          diagnosis,
+          text: data.answer,
         },
       ]);
     } catch {
