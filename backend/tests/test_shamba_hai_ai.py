@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 from pathlib import Path
 import struct
 import sys
@@ -10,7 +11,9 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+import app.config as cfg_mod
 from app.models import (
+    FarmStartupConfigUpdate,
     FarmerQuery,
     ImageTelemetry,
     InventoryAdjustRequest,
@@ -20,6 +23,7 @@ from app.models import (
 from app.orchestrator import FarmerOrchestrator
 from app.services.free_apis import FreeAgriAPIs
 from app.services.http_client import ResilientHttpClient
+from app.services.open_vision import OpenSourcePlantVision
 from app.storage.db import InventoryStorageDB
 from main import create_app
 
@@ -29,7 +33,12 @@ def make_offline_orchestrator(tmp_path: Path) -> FarmerOrchestrator:
     http.get_json = lambda *args, **kwargs: None  # type: ignore[method-assign]
     apis = FreeAgriAPIs(http_client=http)
     db = InventoryStorageDB(db_path=tmp_path / "shamba_test.db")
-    return FarmerOrchestrator(apis=apis, db=db)
+    vision = OpenSourcePlantVision(
+        model_dir=tmp_path / "models",
+        plantclef_dir=tmp_path / "plantclef",
+        allow_auto_download=False,
+    )
+    return FarmerOrchestrator(apis=apis, db=db, vision=vision)
 
 
 def make_tiny_png_b64() -> str:
@@ -139,3 +148,119 @@ def test_shamba_hai_inventory_storage_endpoints(tmp_path: Path):
         1, StorageConditionUpdate(current_temp_c=18.5, current_humidity_pct=54.0)
     )
     assert updated_fac["facility"]["current_humidity_pct"] == 54.0
+
+
+def test_local_geocoding_and_startup_prompt_config(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        cfg_mod,
+        "settings",
+        replace(cfg_mod.settings, config_path=tmp_path / "farm_config.json"),
+    )
+    orch = make_offline_orchestrator(tmp_path)
+    app = create_app(orchestrator=orch)
+    handlers = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+
+    # Sub-county gazetteer resolution
+    geo_njoro = orch.apis.geocode_location("Njoro")
+    assert geo_njoro["precision"] == "local_gazetteer"
+    assert round(geo_njoro["lat"], 2) == -0.33
+
+    # Direct GPS string resolution
+    geo_gps = orch.apis.geocode_location("-0.4832, 37.1274")
+    assert geo_gps["precision"] == "gps"
+    assert geo_gps["lat"] == -0.4832
+    assert geo_gps["lon"] == 37.1274
+
+    # Persist startup configuration via /api/config
+    saved = handlers["/api/config"](
+        FarmStartupConfigUpdate(
+            location="Njoro",
+            currency="KES",
+            language="sw",
+            farm_type="Horticulture & Vegetables",
+            custom_prompt_context="Ekari 2, udongo mwekundu wa volkano",
+            starter_prompt="Utabiri wa mvua Njoro",
+        )
+    )
+    assert saved.configured_on_startup is True
+    assert "Njoro" in saved.location
+    assert saved.farm_type == "Horticulture & Vegetables"
+    assert saved.custom_prompt_context == "Ekari 2, udongo mwekundu wa volkano"
+
+    # Subsequent query without location/language picks up saved local coordinates, farm type & context
+    res = handlers["/ask"](FarmerQuery(query="Weather forecast this week"))
+    assert res.language == "sw"
+    assert "Njoro" in res.answer
+    assert "Horticulture & Vegetables" in res.answer
+    assert "Ekari 2, udongo mwekundu wa volkano" in res.answer
+
+
+def test_open_source_onnx_vision_crop_and_disease_inference(tmp_path: Path):
+    orch = make_offline_orchestrator(tmp_path)
+    # Stub OpenSourcePlantVision.classify to simulate an ONNX prediction on an unlabelled filename
+    orch.agents["image_id_agent"].vision.classify = lambda _raw_bytes: {  # type: ignore[attr-defined, method-assign]
+        "available": True,
+        "model": "onnx-community/mobilenet_v2_1.0_224-plant-disease-identification-ONNX",
+        "top_label": "Tomato with Late Blight",
+        "confidence": 0.912,
+        "is_healthy": False,
+        "inferred_crop": "tomatoes",
+        "top_predictions": [
+            {"label": "Tomato with Late Blight", "confidence": 0.912},
+            {"label": "Tomato with Early Blight", "confidence": 0.061},
+            {"label": "Potato with Late Blight", "confidence": 0.018},
+        ],
+        "species_predictions": [],
+    }
+    app = create_app(orchestrator=orch)
+    handlers = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+
+    res = handlers["/api/identify-image"](
+        FarmerQuery(
+            query="",
+            image_base64=make_tiny_png_b64(),
+            image_filename="IMG_20261202.png",
+        )
+    )
+    assert res.routing.selected_agent == "image_id_agent"
+    assert res.primary_result.data["inferred_crop"] == "tomatoes"
+    assert res.primary_result.data["severity"] == "HIGH"
+    assert "Tomato with Late Blight (91.2%)" in res.answer
+    assert any("Open-Source ONNX" in api for api in res.primary_result.apis_used)
+
+
+def test_realtime_plant_identification_and_species_mapping(tmp_path: Path):
+    orch = make_offline_orchestrator(tmp_path)
+    assert OpenSourcePlantVision.infer_crop_from_scientific("Phaseolus vulgaris L.") == "beans"
+    assert OpenSourcePlantVision.infer_crop_from_scientific("Coffea arabica L.") == "coffee"
+    assert OpenSourcePlantVision.infer_crop_from_scientific("Manihot esculenta Crantz") == "cassava"
+
+    orch.agents["image_id_agent"].vision.classify = lambda _raw_bytes: {  # type: ignore[attr-defined, method-assign]
+        "available": True,
+        "model": "onnx-community/mobilenet_v2_1.0_224-plant-disease-identification-ONNX",
+        "species_model": "PlantNet/mobilenetv4-conv-s-plantclef2024",
+        "top_label": "Healthy Soybean Plant",
+        "confidence": 0.72,
+        "is_healthy": True,
+        "inferred_crop": "beans",
+        "top_predictions": [{"label": "Healthy Soybean Plant", "confidence": 0.72}],
+        "species_predictions": [
+            {"species": "Phaseolus vulgaris L.", "genus": "Phaseolus", "family": "Fabaceae", "confidence": 0.89}
+        ],
+        "inference_ms": 42.5,
+    }
+    app = create_app(orchestrator=orch)
+    handlers = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+    rt = handlers["/api/identify-realtime"](
+        FarmerQuery(
+            query="",
+            image_base64=make_tiny_png_b64(),
+            image_filename="live_scan.jpg",
+        )
+    )
+    assert rt["crop"] == "beans"
+    assert rt["severity"] == "LOW"
+    assert rt["inference_ms"] == 42.5
+    assert rt["species_model_active"] is True
+    assert rt["species_predictions"][0]["species"] == "Phaseolus vulgaris L."
+
