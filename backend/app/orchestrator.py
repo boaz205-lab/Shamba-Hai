@@ -12,7 +12,7 @@ from app.agents.market_intel_agent import MarketIntelAgent
 from app.agents.pest_disease_agent import PestDiseaseAgent
 from app.agents.soil_irrigation_agent import SoilIrrigationAgent
 from app.agents.weather_climate_agent import WeatherClimateAgent
-from app.config import settings
+from app.config import get_runtime_config
 from app.language import detect_language, extract_crop, extract_location, tokenize
 from app.models import (
     AgentContext,
@@ -23,6 +23,7 @@ from app.models import (
 )
 from app.services.free_apis import FreeAgriAPIs
 from app.services.llm_enhancer import optionally_enhance_answer
+from app.services.open_vision import OpenSourcePlantVision
 from app.storage.db import InventoryStorageDB
 
 
@@ -171,6 +172,7 @@ class FarmerOrchestrator:
         self,
         apis: Optional[FreeAgriAPIs] = None,
         db: Optional[InventoryStorageDB] = None,
+        vision: Optional[OpenSourcePlantVision] = None,
     ) -> None:
         self.apis = apis or FreeAgriAPIs()
         self.db = db or InventoryStorageDB()
@@ -183,7 +185,7 @@ class FarmerOrchestrator:
             "weather_climate_agent": WeatherClimateAgent(self.apis),
             "pest_disease_agent": PestDiseaseAgent(self.apis),
             "soil_irrigation_agent": SoilIrrigationAgent(self.apis),
-            "image_id_agent": ImageIdentificationAgent(self.apis),
+            "image_id_agent": ImageIdentificationAgent(self.apis, vision=vision),
         }
 
     def list_agents(self) -> list[dict[str, str]]:
@@ -198,10 +200,14 @@ class FarmerOrchestrator:
         ]
 
     def route(self, farmer_query: FarmerQuery) -> RoutingDecision:
+        runtime_cfg = get_runtime_config()
         effective_query = farmer_query.query.strip() or (
             "Identify uploaded plant image" if farmer_query.image_base64 else ""
         )
-        lang = detect_language(effective_query, explicit=farmer_query.language)
+        forced_lang = farmer_query.language
+        if forced_lang is None and runtime_cfg.get("language") in ("en", "sw"):
+            forced_lang = runtime_cfg["language"]
+        lang = detect_language(effective_query, explicit=forced_lang)
         lower = effective_query.lower()
         tokens = tokenize(effective_query)
         token_set = set(tokens)
@@ -256,6 +262,7 @@ class FarmerOrchestrator:
         )
 
     def handle_query(self, farmer_query: FarmerQuery) -> OrchestratorResponse:
+        runtime_cfg = get_runtime_config()
         effective_query = farmer_query.query.strip() or (
             "Identify uploaded plant image" if farmer_query.image_base64 else ""
         )
@@ -263,13 +270,16 @@ class FarmerOrchestrator:
         decision = self.route(normalized)
 
         if normalized.lat is not None and normalized.lon is not None:
-            lat, lon = normalized.lat, normalized.lon
-            loc_label = decision.extracted_location or settings.default_location
+            lat = round(float(normalized.lat), 4)
+            lon = round(float(normalized.lon), 4)
+            loc_label = decision.extracted_location or str(runtime_cfg["location"])
         elif decision.extracted_location:
             geo = self.apis.geocode_location(decision.extracted_location)
-            lat, lon, loc_label = geo["lat"], geo["lon"], geo["label"]
+            lat, lon, loc_label = round(float(geo["lat"]), 4), round(float(geo["lon"]), 4), geo["label"]
         else:
-            lat, lon, loc_label = settings.default_lat, settings.default_lon, settings.default_location
+            lat = round(float(runtime_cfg["lat"]), 4)
+            lon = round(float(runtime_cfg["lon"]), 4)
+            loc_label = str(runtime_cfg["location"])
 
         ctx = AgentContext(
             query=effective_query,
@@ -277,7 +287,7 @@ class FarmerOrchestrator:
             location=loc_label,
             lat=lat,
             lon=lon,
-            currency=(normalized.currency or settings.default_currency).upper(),
+            currency=(normalized.currency or str(runtime_cfg["currency"])).upper(),
             crop=decision.extracted_crop,
             matched_keywords=decision.matched_keywords,
             image_base64=normalized.image_base64,
@@ -300,10 +310,21 @@ class FarmerOrchestrator:
             )
             combined_answer += divider.format(sec_name) + sec_res.answer
 
+        farm_type = str(runtime_cfg.get("farm_type") or "").strip()
+        custom_ctx = str(runtime_cfg.get("custom_prompt_context") or "").strip()
+        profile_bits = [b for b in [farm_type, custom_ctx] if b]
+        if profile_bits:
+            joined_profile = " — ".join(profile_bits)
+            note_prefix = "Wasifu wa Shamba" if ctx.language == "sw" else "Farm Profile"
+            combined_answer += f"\n\n- **{note_prefix}:** {joined_profile}"
+            llm_query = f"{effective_query} [Farm profile: {joined_profile}]"
+        else:
+            llm_query = effective_query
+
         llm_enhanced = False
         if normalized.use_llm_enhancement:
             combined_answer, llm_enhanced = optionally_enhance_answer(
-                query=effective_query,
+                query=llm_query,
                 draft_answer=combined_answer,
                 language=ctx.language,
                 agent_name=primary_agent.name,
