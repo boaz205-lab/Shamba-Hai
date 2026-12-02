@@ -1,4 +1,4 @@
-import { type ChangeEvent, type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ChangeEvent, type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
 
 interface ImageTelemetry {
@@ -85,6 +85,18 @@ interface StorageSummary {
   total_capacity_kg: number;
   overall_utilization_pct: number;
   estimated_stock_value_kes: number;
+}
+
+interface RealtimeIdResult {
+  crop: string;
+  crop_label: string;
+  finding: string;
+  severity: "LOW" | "MEDIUM" | "HIGH";
+  recommendation: string;
+  inference_ms: number;
+  top_predictions: Array<{ label: string; confidence: number }>;
+  species_predictions: Array<{ species: string; family?: string; confidence: number }>;
+  species_model_active: boolean;
 }
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -248,6 +260,18 @@ function UploadPhotoIcon() {
   );
 }
 
+function LiveScanIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+      <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+      <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+      <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+      <line x1="7" y1="12" x2="17" y2="12" />
+    </svg>
+  );
+}
+
 function App() {
   const [sidebarTab, setSidebarTab] = useState<"settings" | "inventory">("settings");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -272,6 +296,13 @@ function App() {
   const [pendingImageB64, setPendingImageB64] = useState<string | null>(null);
   const [pendingImageName, setPendingImageName] = useState<string | null>(null);
   const [pendingImageStats, setPendingImageStats] = useState<ImageTelemetry | null>(null);
+  const [realtimePreview, setRealtimePreview] = useState<RealtimeIdResult | null>(null);
+
+  const [cameraActive, setCameraActive] = useState(false);
+  const [liveResult, setLiveResult] = useState<RealtimeIdResult | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const scanInFlightRef = useRef(false);
 
   const [facilities, setFacilities] = useState<StorageFacility[]>([]);
   const [items, setItems] = useState<InventoryItem[]>([]);
@@ -480,6 +511,124 @@ function App() {
     }
   }
 
+  const runRealtimeId = useCallback(
+    async (dataUrl: string, filename: string, stats: ImageTelemetry): Promise<RealtimeIdResult | null> => {
+      try {
+        const res = await fetch("/api/identify-realtime", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: "",
+            language: language === "auto" ? null : language,
+            image_base64: dataUrl,
+            image_filename: filename,
+            image_stats: stats,
+          }),
+        });
+        if (!res.ok) return null;
+        return (await res.json()) as RealtimeIdResult;
+      } catch {
+        return null;
+      }
+    },
+    [language]
+  );
+
+  const stopCameraScan = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+    setLiveResult(null);
+  }, []);
+
+  async function startCameraScan() {
+    setErrorMsg(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setErrorMsg(
+        isSw
+          ? "Kivinjari hakiauni kamera ya moja kwa moja. Tumia kitufe cha Picha kupakia picha."
+          : "Live camera access is unavailable in this browser. Use the Photo button to upload an image."
+      );
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+    } catch {
+      setErrorMsg(
+        isSw
+          ? "Ruhusa ya kamera imekataliwa. Ruhusu kamera au pakia picha."
+          : "Camera permission denied or no camera found. Allow camera access or upload a photo."
+      );
+    }
+  }
+
+  useEffect(() => {
+    if (!cameraActive || !streamRef.current) return;
+    if (videoRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+    }
+    const timer = window.setInterval(async () => {
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || scanInFlightRef.current) return;
+      scanInFlightRef.current = true;
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.min(video.videoWidth || 384, 512);
+        canvas.height = Math.min(video.videoHeight || 384, 512);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+        const stats = await computeImageTelemetry(dataUrl);
+        const result = await runRealtimeId(dataUrl, "live_camera.jpg", stats);
+        if (result) {
+          setLiveResult(result);
+        }
+      } finally {
+        scanInFlightRef.current = false;
+      }
+    }, 1800);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [cameraActive, runRealtimeId]);
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
+
+  async function captureCameraAndAsk() {
+    const video = videoRef.current;
+    if (!video || video.readyState < 2) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.min(video.videoWidth || 512, 640);
+    canvas.height = Math.min(video.videoHeight || 512, 640);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+    const stats = await computeImageTelemetry(dataUrl);
+    stopCameraScan();
+    await askAIWithAttachment(
+      query.trim() || (isSw ? "Tambua mmea huu wa kamera na unishauri" : "Identify this scanned plant and advise"),
+      dataUrl,
+      "live_scan.jpg",
+      stats
+    );
+  }
+
   function handleImageSelect(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -505,6 +654,11 @@ function App() {
       setPendingImageB64(dataUrl);
       setPendingImageName(file.name);
       setPendingImageStats(stats);
+      setRealtimePreview(null);
+      const instant = await runRealtimeId(dataUrl, file.name, stats);
+      if (instant) {
+        setRealtimePreview(instant);
+      }
     };
     reader.readAsDataURL(file);
     e.target.value = "";
@@ -514,18 +668,20 @@ function App() {
     setPendingImageB64(null);
     setPendingImageName(null);
     setPendingImageStats(null);
+    setRealtimePreview(null);
   }
 
-  async function askAI(overrideQuery?: string) {
-    const q = (overrideQuery ?? query).trim();
-    if (!q && !pendingImageB64) {
+  async function askAIWithAttachment(
+    textQuery: string,
+    attachedB64: string | null,
+    attachedName: string | null,
+    attachedStats: ImageTelemetry | null
+  ) {
+    const q = textQuery.trim();
+    if (!q && !attachedB64) {
       setErrorMsg(isSw ? "Andika swali au pakia picha kabla ya kutuma." : "Please type a question or upload a photo before sending.");
       return;
     }
-
-    const attachedB64 = pendingImageB64;
-    const attachedName = pendingImageName;
-    const attachedStats = pendingImageStats;
     const displayText = q || (isSw ? "Tambua picha hii ya zao" : "Identify this uploaded plant/crop photo");
 
     setChatHistory((prev) => [
@@ -587,6 +743,10 @@ function App() {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function askAI(overrideQuery?: string) {
+    await askAIWithAttachment(overrideQuery ?? query, pendingImageB64, pendingImageName, pendingImageStats);
   }
 
   async function handleAddStock(e: FormEvent) {
@@ -1109,11 +1269,66 @@ function App() {
           )}
 
           <div className="ask-composer">
+            {cameraActive && (
+              <div className="live-scanner-box" aria-live="polite">
+                <div className="live-scanner-grid">
+                  <video ref={videoRef} autoPlay playsInline muted className="live-video" />
+                  <div>
+                    <div className="live-hud-title">
+                      <span>
+                        <span className="live-dot" />
+                        {isSw ? "Utambuzi wa Moja kwa Moja" : "Real-Time Plant Scanner"}
+                      </span>
+                      {liveResult && <span className="muted-meta" style={{ marginTop: 0 }}>{liveResult.inference_ms} ms</span>}
+                    </div>
+                    {liveResult ? (
+                      <>
+                        <div style={{ fontSize: "0.9rem", marginBottom: 4 }}>
+                          <strong>{liveResult.crop_label}</strong> &bull;{" "}
+                          <span className={`pill pill-${liveResult.severity}`}>{liveResult.severity}</span>
+                          <div>{liveResult.finding}</div>
+                        </div>
+                        {liveResult.species_predictions.length > 0 && (
+                          <div className="muted-meta" style={{ marginTop: 2 }}>
+                            {isSw ? "Aina ya mmea:" : "Botanical species:"}{" "}
+                            <strong>{liveResult.species_predictions[0].species}</strong> (
+                            {Math.round(liveResult.species_predictions[0].confidence * 100)}%)
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="muted-meta">
+                        {isSw ? "Elekeza kamera kwenye jani au mmea..." : "Point camera at a plant or leaf..."}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+                      <button type="button" className="shamba-btn primary chip" onClick={() => void captureCameraAndAsk()}>
+                        {isSw ? "Piga & Uliza AI" : "Capture & Ask AI"}
+                      </button>
+                      <button type="button" className="shamba-btn chip" onClick={stopCameraScan}>
+                        {isSw ? "Zima Kamera" : "Stop Camera"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {pendingImageB64 && (
               <div className="image-preview-bar">
                 <img src={pendingImageB64} alt={pendingImageName || "Pending plant upload"} className="image-preview-thumb" />
                 <div style={{ flex: 1 }}>
                   <strong>{pendingImageName}</strong>
+                  {realtimePreview && (
+                    <div style={{ fontSize: "0.84rem", marginTop: 2 }}>
+                      <strong>{realtimePreview.crop_label}</strong> &bull; {realtimePreview.finding}{" "}
+                      <span className={`pill pill-${realtimePreview.severity}`}>{realtimePreview.severity}</span>
+                      {realtimePreview.species_predictions.length > 0 && (
+                        <span> &bull; {realtimePreview.species_predictions[0].species}</span>
+                      )}
+                      <span className="muted-meta"> ({realtimePreview.inference_ms} ms)</span>
+                    </div>
+                  )}
                   {pendingImageStats && (
                     <div className="muted-meta" style={{ marginTop: 2 }}>
                       {pendingImageStats.width}x{pendingImageStats.height}px &bull; Green {pendingImageStats.green_pct}% &bull;
@@ -1159,6 +1374,15 @@ function App() {
                   {isSw ? "Bonyeza Enter kutuma • Shift+Enter mstari mpya" : "Enter to send • Shift+Enter for new line"}
                 </span>
                 <div className="composer-btns">
+                  <button
+                    type="button"
+                    className="upload-icon-label"
+                    aria-label={isSw ? "Skana moja kwa moja kwa kamera" : "Real-time camera scan"}
+                    onClick={() => (cameraActive ? stopCameraScan() : void startCameraScan())}
+                  >
+                    <LiveScanIcon />
+                    <span>{cameraActive ? (isSw ? "Zima" : "Stop") : isSw ? "Skana Hai" : "Live Scan"}</span>
+                  </button>
                   <label
                     className="upload-icon-label"
                     aria-label={isSw ? "Pakia Picha" : "Upload Photo"}
