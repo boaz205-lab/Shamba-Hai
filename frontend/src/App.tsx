@@ -691,7 +691,7 @@ function App() {
         <p>&copy; 2026 Shamba Hai. All rights reserved.</p>
       </footer>
     </div>
-  );
+  )
 }
 
 export default App;
