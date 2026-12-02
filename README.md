@@ -1,129 +1,75 @@
 # Shamba Hai
 
-Shamba Hai is a farm-advisory application with a React frontend and a FastAPI
-backend. The backend uses LangGraph to route chat questions to registered
-agents.
+Bilingual (**English** & **Kiswahili**) agricultural intelligence platform with 8 specialized AI agents, hyperlocal weather & soil lookups, plant image triage, and farm storage management.
 
-## Project structure
+## Project Structure
 
 ```text
 Shamba-Hai/
-├── backend/       # FastAPI app, orchestrator, and agents
-├── frontend/      # React + TypeScript app
-├── docs/          # Project documentation and diagrams
-└── requirements.txt
+├── backend/     # FastAPI + 8-Agent Keyword Orchestrator + SQLite Storage
+├── frontend/    # React + TypeScript PWA Dashboard (EN / SW)
+├── docs/        # Diagrams, notes, pitch material
+└── README.md
 ```
 
-## Prerequisites
+## Quick Start
 
-- Python 3.11 or newer
-- Node.js and npm
+### 1. Backend (with Interactive Startup Prompt)
 
-## Run the backend
-
-From the repository root:
+From `backend/`:
 
 ```bash
-cd backend
 python -m venv .venv
+# Windows: .venv\Scripts\activate
+# Linux / macOS: source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-Activate the virtual environment:
-
-- Windows: `.venv\Scripts\activate`
-- Linux/macOS: `source .venv/bin/activate`
-
-Install the pinned dependencies from the repository root:
+Start with interactive startup configuration (prompts for local farm town/sub-county or `lat, lon`, language, currency, and custom farm prompt context):
 
 ```bash
-python -m pip install -r ../requirements.txt
+python run.py
 ```
 
-Start the API from the `backend/` directory:
+Or start headlessly using defaults / `.env`:
 
 ```bash
 uvicorn main:app --reload --port 8000
 ```
 
-Useful endpoints:
+### 2. Frontend
 
-| Method | Path | Purpose |
-|---|---|---|
-| `GET` | `/health` | Check that the backend is running |
-| `POST` | `/ask` | Send a chat question and optional photo to the orchestrator |
-| `GET` | `/api/weather/?latitude=...&longitude=...` | Get current weather and a seven-day forecast |
-
-`POST /ask` accepts multipart form data with a required `question` field and
-an optional `photo` file. For example:
+From `frontend/`:
 
 ```bash
-curl -X POST -F 'question=Will it rain tomorrow?' http://localhost:8000/ask
-```
-
-The response contains `decision`, `answer`, `confidence`, `sources`, and
-`agents`.
-
-## Run the frontend
-
-In a second terminal:
-
-```bash
-cd frontend
 npm install
 npm run dev
 ```
 
-The Vite development server proxies `/ask` and `/health` to
-`http://localhost:8000`. The advisor submits the question and optional photo
-to `/ask` and displays the returned `answer`.
+Vite proxies `/ask`, `/api`, and `/health` to `http://localhost:8000`.
 
-## Agent workflow
+## Local Weather Coordinates & Startup Prompt Config
 
-The `/ask` endpoint in `backend/main.py` calls `backend/orchestrator.py`.
-The orchestrator selects agents based on the question and available inputs,
-runs them, validates their results, and combines them into the response.
+You can set your farm's local coordinates and AI prompt context in any of three ways:
+1. **Interactive terminal prompt:** `python run.py`
+2. **In the UI:** Open **Farm & Prompt Setup** (appears automatically on first launch) to enter a sub-county (e.g. `Njoro`, `Karatina`, `Mwea`, `Lushoto`), exact `lat, lon`, or click **Use My GPS**, plus optional farm prompt context and starter prompt.
+3. **Environment variables:** Copy `backend/.env.example` to `backend/.env` and set `DEFAULT_LOCATION`, `DEFAULT_LAT`, `DEFAULT_LON`, `DEFAULT_CURRENCY`, `DEFAULT_LANGUAGE`, `CUSTOM_PROMPT_CONTEXT`, and optional `LLM_API_KEY`.
 
-To add an agent:
+## Specialized Agents (EN / SW)
 
-1. Implement an agent module with a `run(state)` function that returns an
-   `AgentResult` from `backend/schema.py`.
-2. Register the function in `backend/agents/registry.py`.
-3. Add a matching route name and selection rule in `backend/orchestrator.py`.
-4. Ensure the state assembled by `backend/main.py` contains any inputs the
-   agent requires.
-5. Add frontend changes only if the agent needs UI-specific fields or a
-   dedicated feature. Ordinary chat answers continue to use `/ask`.
+- `crop_intel_agent`: 24+ East African & global crop profiles, varieties, GBIF taxonomy, and climate fit.
+- `advisory_agent`: Planting depth, spacing, seed rates, fertilizer schedules, intercropping, and rain windows.
+- `inventory_agent`: SQLite storage facilities, FEFO stock dispatch, and ambient humidity spoilage alerts.
+- `market_intel_agent`: FX-adjusted farmgate/wholesale prices and sell-vs-hold guidance.
+- `weather_climate_agent`: Hyperlocal 7-day Open-Meteo forecasts + NASA POWER agroclimatology.
+- `pest_disease_agent`: Symptom matching, fungal humidity pressure, and 3-tier IPM recommendations.
+- `soil_irrigation_agent`: ISRIC SoilGrids pH/SOC/texture + live soil moisture & ET₀ irrigation need.
+- `image_id_agent`: Crop/leaf photo identification using the open-source ONNX Plant Disease MobileNetV2 model (`onnx-community/mobilenet_v2_1.0_224-plant-disease-identification-ONNX`, auto-cached locally, zero API key; optional 7,806-species `PlantNet/mobilenetv4-conv-s-plantclef2024` via `ENABLE_PLANTCLEF_SPECIES=true`), RGB foliage telemetry, weather/GBIF context, and optional Vision LLM.
 
-The weather agent is registered as `weather`. It uses
-`backend/agents/weather/service.py` to query Open-Meteo and formats the result
-as an `AgentResult`. It requires `latitude` and `longitude` in the farm data.
-The current `/ask` handler only supplies a location name (`Rongo`), so weather
-questions through chat currently receive a request for coordinates rather
-than a local forecast.
+## Tests
 
-## Current integration status
+From `backend/`:
 
-- The direct weather API endpoint accepts coordinates and returns Open-Meteo
-  weather data.
-- The frontend weather panel is not yet connected to that endpoint; it still
-  expects forecast data from the earlier calendar API.
-- The orchestrator routes image requests to `crop_health`, but that agent is
-  not registered yet. Photo-based crop diagnosis is therefore not implemented.
-- The current orchestrator uses keyword rules for weather routing; it does
-  not use an LLM to classify questions.
-
-## Configuration
-
-`backend/config.py` loads environment variables from `backend/.env`. The
-current weather and chat flow does not require an LLM API key. Keep secrets
-out of source control if adding integrations that need them.
-
-## Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| `python` not found | Try `python3`, or install Python and add it to `PATH` |
-| `uvicorn` not found | Activate `backend/.venv` and install `../requirements.txt` |
-| Port 8000 already in use | Start Uvicorn with `--port 8001` and update the Vite proxy target |
-| Frontend shows the backend as offline | Confirm the backend is running on port 8000 and `GET /health` returns `200` |
-| Weather chat asks for coordinates | Add farm latitude and longitude to the data passed by `backend/main.py` |
+```bash
+pytest -v
+```
