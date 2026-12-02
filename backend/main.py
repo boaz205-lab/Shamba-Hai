@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.agents.image_id_agent import ImageIdentificationAgent
+from app.config import get_runtime_config, save_runtime_config
 from app.models import (
+    FarmStartupConfig,
+    FarmStartupConfigUpdate,
     FarmerQuery,
     InventoryAdjustRequest,
     InventoryItemCreate,
@@ -19,10 +24,18 @@ from app.orchestrator import FarmerOrchestrator
 def create_app(orchestrator: Optional[FarmerOrchestrator] = None) -> FastAPI:
     orch = orchestrator or FarmerOrchestrator()
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        img_agent = orch.agents.get("image_id_agent")
+        if isinstance(img_agent, ImageIdentificationAgent):
+            img_agent.vision.warmup()
+        yield
+
     app = FastAPI(
         title="Shamba-Hai",
-        description="Shamba-Hai bilingual (EN / SW) agricultural intelligence backend with 8 specialized agents, image identification, and storage management.",
-        version="1.1.0",
+        description="Shamba-Hai bilingual (EN / SW) agricultural intelligence backend with 8 specialized agents, real-time ONNX plant identification, and storage management.",
+        version="1.2.0",
+        lifespan=lifespan,
     )
 
     app.add_middleware(
@@ -41,6 +54,24 @@ def create_app(orchestrator: Optional[FarmerOrchestrator] = None) -> FastAPI:
     def list_agents() -> dict[str, object]:
         return {"agents": orch.list_agents()}
 
+    @app.get("/api/config", response_model=FarmStartupConfig)
+    def read_startup_config() -> FarmStartupConfig:
+        return FarmStartupConfig(**get_runtime_config())
+
+    @app.post("/api/config", response_model=FarmStartupConfig)
+    def update_startup_config(payload: FarmStartupConfigUpdate) -> FarmStartupConfig:
+        updates = payload.model_dump(exclude_none=True, exclude={"geocode_if_location_only"})
+        if payload.location and payload.geocode_if_location_only and (payload.lat is None or payload.lon is None):
+            geo = orch.apis.geocode_location(payload.location)
+            updates["location"] = geo["label"]
+            updates["lat"] = geo["lat"]
+            updates["lon"] = geo["lon"]
+        elif payload.lat is not None and payload.lon is not None:
+            updates["lat"] = round(float(payload.lat), 4)
+            updates["lon"] = round(float(payload.lon), 4)
+        saved = save_runtime_config(updates)
+        return FarmStartupConfig(**saved)
+
     @app.post("/ask", response_model=OrchestratorResponse)
     @app.post("/api/ask", response_model=OrchestratorResponse)
     @app.post("/api/identify-image", response_model=OrchestratorResponse)
@@ -49,6 +80,25 @@ def create_app(orchestrator: Optional[FarmerOrchestrator] = None) -> FastAPI:
             raise HTTPException(status_code=422, detail="Provide either a text query or an uploaded image.")
         try:
             return orch.handle_query(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/identify-realtime")
+    def identify_plant_realtime(payload: FarmerQuery) -> dict[str, object]:
+        if not payload.image_base64:
+            raise HTTPException(status_code=422, detail="Provide image_base64 for real-time identification.")
+        img_agent = orch.agents.get("image_id_agent")
+        if not isinstance(img_agent, ImageIdentificationAgent):
+            raise HTTPException(status_code=500, detail="image_id_agent unavailable")
+        try:
+            cfg = get_runtime_config()
+            lang = payload.language or (cfg.get("language") if cfg.get("language") in ("en", "sw") else "en")
+            return img_agent.identify_realtime(
+                image_base64=payload.image_base64,
+                image_filename=payload.image_filename,
+                image_stats=payload.image_stats,
+                language=str(lang),
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
