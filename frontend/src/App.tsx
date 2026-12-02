@@ -1,747 +1,695 @@
-import { useEffect, useRef, useState } from "react";
-import type { ChangeEvent, FormEvent } from "react";
+import { type ChangeEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import "./App.css";
 
-type BackendStatus = "checking" | "online" | "offline";
-type Lang = "en" | "sw";
-
-type ForecastDay = {
-  day: string;
-  temp: number;
-  rain: number;
-};
-
-type DiagnosisDetail = {
-  crop: string;
-  condition: string;
-  confidence: number;
-  escalateToExpert: boolean;
-  escalationReason?: string;
-  treatment: string;
-  prevention: string;
-  weatherTip: string;
-  marketTip: string;
-};
-
-type Message = {
-  id: string;
-  role: "user" | "advisor";
-  text: string;
-  imageUrl?: string;
-  diagnosis?: DiagnosisDetail;
-  queuedOffline?: boolean;
-};
-
-type CalendarItem = {
-  date: string;
-  crop: string;
-  task: string;
-  notes: string;
-  priority: "High" | "Medium" | "Low";
-};
-
-type FarmProfile = {
-  farmerId: number | null;
-  farmerName: string;
-  location: string;
-  acreage: string;
-  crops: string[];
-};
-
-type QueuedQuery = {
-  text: string;
-  crop: string;
-  lang: Lang;
-};
-
-const CROP_OPTIONS = ["Tomato", "Maize", "Potato", "Kale (Sukuma Wiki)", "Beans"];
-
-const STORAGE_KEYS = {
-  FARM: "shamba_hai_farm_v2",
-  MESSAGES: "shamba_hai_messages_v2",
-  QUEUE: "shamba_hai_offline_queue_v2",
-};
-
-const EMPTY_FARM: FarmProfile = {
-  farmerId: null,
-  farmerName: "",
-  location: "",
-  acreage: "",
-  crops: [],
-};
-
-function readStorage<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
+interface ImageTelemetry {
+  width: number;
+  height: number;
+  green_pct: number;
+  yellow_pct: number;
+  brown_dark_pct: number;
+  white_pale_pct: number;
 }
 
-function writeStorage<T>(key: string, value: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota errors
-  }
+interface RoutingDecision {
+  selected_agent: string;
+  secondary_agents: string[];
+  confidence: number;
+  matched_keywords: string[];
+  detected_language: "en" | "sw";
+  extracted_crop: string | null;
+  extracted_location: string | null;
+}
+
+interface AgentResult {
+  agent_name: string;
+  language: "en" | "sw";
+  answer: string;
+  recommendations: string[];
+  alerts: string[];
+  apis_used: string[];
+}
+
+interface OrchestratorResponse {
+  query: string;
+  language: "en" | "sw";
+  routing: RoutingDecision;
+  primary_result: AgentResult;
+  answer: string;
+}
+
+interface ChatTurn {
+  id: number;
+  role: "user" | "assistant";
+  text: string;
+  imagePreview?: string;
+  imageName?: string;
+  response?: OrchestratorResponse;
+}
+
+interface AgentInfo {
+  name: string;
+  description_en: string;
+  description_sw: string;
+}
+
+interface StorageFacility {
+  id: number;
+  name: string;
+  facility_type: string;
+  capacity_kg: number;
+  used_kg: number;
+  utilization_pct: number;
+  current_temp_c: number;
+  target_temp_c: number;
+  current_humidity_pct: number;
+}
+
+interface InventoryItem {
+  id: number;
+  crop: string;
+  variety: string;
+  quantity_kg: number;
+  facility_name: string;
+  risk_level: "LOW" | "MEDIUM" | "HIGH";
+  days_until_expiry: number;
+}
+
+interface StorageSummary {
+  total_used_kg: number;
+  total_capacity_kg: number;
+  overall_utilization_pct: number;
+  estimated_stock_value_kes: number;
+}
+
+const SAMPLE_PROMPTS = [
+  { label: "[Crop] Avocado & Cassava (EN)", text: "Which avocado varieties and climate fit Murang'a?" },
+  { label: "[Planting] Groundnuts & Spacing (EN)", text: "How to plant groundnuts, spacing, depth and intercropping" },
+  { label: "[Ushauri] Kupanda Vitunguu (SW)", text: "Jinsi ya kupanda vitunguu, nafasi na ratiba ya mbolea" },
+  { label: "[Ghala] Hali ya ghala (SW)", text: "Angalia hali ya ghala na akiba ya mazao yangu" },
+  { label: "[Market] Bean prices (EN)", text: "What is the market price of beans in Nairobi?" },
+  { label: "[Hewa] Utabiri wa mvua (SW)", text: "Utabiri wa hali ya hewa na mvua Eldoret wiki hii" },
+  { label: "[Pest] Armyworm triage (EN)", text: "My maize leaves have holes and fall armyworm damage" },
+  { label: "[Udongo] Soil & irrigation (SW)", text: "Kipimo cha udongo pH na umwagiliaji wa viazi Arusha" },
+];
+
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return <code key={idx}>{part.slice(1, -1)}</code>;
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+      return <em key={idx}>{part.slice(1, -1)}</em>;
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function FormattedAnswer({ content }: { content: string }) {
+  const lines = content.split("\n");
+  const blocks: ReactNode[] = [];
+  let listBuffer: string[] = [];
+
+  const flushList = (keyPrefix: number) => {
+    if (listBuffer.length === 0) return;
+    blocks.push(
+      <ul key={`ul-${keyPrefix}`} className="chat-list">
+        {listBuffer.map((item, idx) => (
+          <li key={idx}>{renderInlineMarkdown(item)}</li>
+        ))}
+      </ul>
+    );
+    listBuffer = [];
+  };
+
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList(idx);
+      return;
+    }
+    if (line === "---") {
+      flushList(idx);
+      blocks.push(<hr key={`hr-${idx}`} className="chat-divider" />);
+      return;
+    }
+    if (line.startsWith("- ") || line.startsWith("• ") || line.startsWith("* ")) {
+      listBuffer.push(line.slice(2).trim());
+      return;
+    }
+    flushList(idx);
+    if ((line.startsWith("**") && line.endsWith("**") && line.indexOf("**", 2) === line.length - 2) || line.startsWith("### ")) {
+      const headingText = line.startsWith("### ") ? line.slice(4) : line.slice(2, -2);
+      blocks.push(
+        <h4 key={`h-${idx}`} className="chat-heading">
+          {headingText}
+        </h4>
+      );
+      return;
+    }
+    blocks.push(
+      <p key={`p-${idx}`} className="chat-p">
+        {renderInlineMarkdown(line)}
+      </p>
+    );
+  });
+  flushList(lines.length);
+
+  return <div className="formatted-answer">{blocks}</div>;
+}
+
+async function computeImageTelemetry(dataUrl: string): Promise<ImageTelemetry> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const targetW = Math.min(img.width, 96);
+      const targetH = Math.min(img.height, 96);
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve({ width: img.width, height: img.height, green_pct: 50, yellow_pct: 10, brown_dark_pct: 10, white_pale_pct: 10 });
+        return;
+      }
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const pixels = ctx.getImageData(0, 0, targetW, targetH).data;
+      const total = targetW * targetH;
+      let green = 0;
+      let yellow = 0;
+      let brownDark = 0;
+      let whitePale = 0;
+
+      for (let i = 0; i < pixels.length; i += 4) {
+        const r = pixels[i];
+        const g = pixels[i + 1];
+        const b = pixels[i + 2];
+        if (r > 205 && g > 205 && b > 205) {
+          whitePale++;
+        } else if (r > 140 && g > 125 && b < 95 && r >= g - 15) {
+          yellow++;
+        } else if (g > r + 10 && g > b + 10) {
+          green++;
+        } else if ((r < 95 && g < 85 && b < 85) || (r > g + 18 && g > b && r < 165)) {
+          brownDark++;
+        }
+      }
+      const pct = (count: number) => Math.round((count / Math.max(total, 1)) * 1000) / 10;
+      resolve({
+        width: img.width,
+        height: img.height,
+        green_pct: pct(green),
+        yellow_pct: pct(yellow),
+        brown_dark_pct: pct(brownDark),
+        white_pale_pct: pct(whitePale),
+      });
+    };
+    img.onerror = () => {
+      resolve({ width: 0, height: 0, green_pct: 0, yellow_pct: 0, brown_dark_pct: 0, white_pale_pct: 0 });
+    };
+    img.src = dataUrl;
+  });
 }
 
 function App() {
-  const [lang, setLang] = useState<Lang>("en");
-  const [backend, setBackend] = useState<BackendStatus>("checking");
+  const [query, setQuery] = useState("");
+  const [language, setLanguage] = useState<"" | "en" | "sw">("");
+  const [location, setLocation] = useState("Nakuru, Kenya");
+  const [currency, setCurrency] = useState("KES");
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
 
-  const [farm, setFarm] = useState<FarmProfile>(() =>
-    readStorage<FarmProfile>(STORAGE_KEYS.FARM, EMPTY_FARM)
-  );
+  const [pendingImageB64, setPendingImageB64] = useState<string | null>(null);
+  const [pendingImageName, setPendingImageName] = useState<string | null>(null);
+  const [pendingImageStats, setPendingImageStats] = useState<ImageTelemetry | null>(null);
 
-  const [forecast, setForecast] = useState<ForecastDay[]>([]);
-  const [calendar, setCalendar] = useState<CalendarItem[]>([]);
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [facilities, setFacilities] = useState<StorageFacility[]>([]);
+  const [items, setItems] = useState<InventoryItem[]>([]);
+  const [summary, setSummary] = useState<StorageSummary | null>(null);
 
-  const [messages, setMessages] = useState<Message[]>(() =>
-    readStorage<Message[]>(STORAGE_KEYS.MESSAGES, [
-      {
-        id: "welcome",
-        role: "advisor",
-        text: "Ask a question about your crops, upload a leaf photo, or record a voice note.",
-      },
-    ])
-  );
+  const [addCrop, setAddCrop] = useState("maize");
+  const [addQty, setAddQty] = useState("250");
+  const [addMoisture, setAddMoisture] = useState("12.5");
+  const [addFacilityId, setAddFacilityId] = useState("1");
+  const [stockMsg, setStockMsg] = useState<string | null>(null);
 
-  const [draft, setDraft] = useState("");
-  const [selectedCrop, setSelectedCrop] = useState<string>("");
-  const [imageFile, setImageFile] = useState<File | null>(null);
-  const [imagePreview, setImagePreview] = useState<string | null>(null);
-  const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
-  const [isRecording, setIsRecording] = useState(false);
-  const [isSending, setIsSending] = useState(false);
-  const [queuedCount, setQueuedCount] = useState<number>(() =>
-    readStorage<QueuedQuery[]>(STORAGE_KEYS.QUEUE, []).length
-  );
-  const [farmSavedBanner, setFarmSavedBanner] = useState(false);
-
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-
-  const NAV = [
-    { label: lang === "sw" ? "Nyumbani" : "Home", href: "#home" },
-    { label: lang === "sw" ? "Hali ya Hewa" : "Weather", href: "#weather" },
-    { label: lang === "sw" ? "Mshauri wa AI" : "Advisor", href: "#advisor" },
-    { label: lang === "sw" ? "Kalenda" : "Calendar", href: "#calendar" },
-    { label: lang === "sw" ? "Shamba Langu" : "My Farm", href: "#farm" },
-  ];
+  const loadStorage = useCallback(async () => {
+    try {
+      const [facRes, invRes] = await Promise.all([
+        fetch("/api/storage/facilities"),
+        fetch("/api/inventory"),
+      ]);
+      if (facRes.ok && invRes.ok) {
+        const facData = await facRes.json();
+        const invData = await invRes.json();
+        setFacilities(facData.facilities || []);
+        setSummary(facData.summary || null);
+        setItems(invData.items || []);
+      }
+    } catch {
+      // Backend may not be running yet during static preview
+    }
+  }, []);
 
   useEffect(() => {
-    writeStorage(STORAGE_KEYS.MESSAGES, messages.slice(-20));
-  }, [messages]);
-
-  useEffect(() => {
-    writeStorage(STORAGE_KEYS.FARM, farm);
-  }, [farm]);
-
-  useEffect(() => {
-    let active = true;
-
-    async function checkBackendAndSync() {
+    let cancelled = false;
+    async function initDashboard() {
       try {
-        const res = await fetch("/health");
-        if (!active) return;
-        if (!res.ok) {
-          setBackend("offline");
-          return;
+        const [agRes, facRes, invRes] = await Promise.all([
+          fetch("/api/agents"),
+          fetch("/api/storage/facilities"),
+          fetch("/api/inventory"),
+        ]);
+        if (cancelled) return;
+        if (agRes.ok) {
+          const agData = await agRes.json();
+          if (!cancelled && agData?.agents) setAgents(agData.agents);
         }
-        setBackend("online");
-
-        const pending = readStorage<QueuedQuery[]>(STORAGE_KEYS.QUEUE, []);
-        if (pending.length > 0 && farm.farmerId !== null) {
-          const syncRes = await fetch("/api/v1/sync", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ farmer_id: farm.farmerId, items: pending }),
-          }).catch(() => null);
-
-          if (syncRes && syncRes.ok) {
-            writeStorage(STORAGE_KEYS.QUEUE, []);
-            setQueuedCount(0);
-          }
-        }
-
-        if (farm.farmerId !== null) {
-          const calRes = await fetch(`/api/v1/calendar/${farm.farmerId}`).catch(() => null);
-          if (calRes && calRes.ok) {
-            const data = await calRes.json();
-            if (Array.isArray(data.schedule)) {
-              setCalendar(data.schedule);
-            }
-            if (Array.isArray(data.forecast)) {
-              setForecast(data.forecast);
-            }
+        if (facRes.ok && invRes.ok) {
+          const [facData, invData] = await Promise.all([facRes.json(), invRes.json()]);
+          if (!cancelled) {
+            setFacilities(facData.facilities || []);
+            setSummary(facData.summary || null);
+            setItems(invData.items || []);
           }
         }
       } catch {
-        if (active) setBackend("offline");
+        // Backend may not be running yet during static preview
       }
     }
-
-    checkBackendAndSync();
-    const timer = window.setInterval(checkBackendAndSync, 20000);
+    void initDashboard();
     return () => {
-      active = false;
-      window.clearInterval(timer);
+      cancelled = true;
     };
-  }, [farm.farmerId]);
-
-  function speakText(text: string) {
-    if (!("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = lang === "sw" ? "sw-KE" : "en-US";
-    window.speechSynthesis.speak(utterance);
-  }
+  }, []);
 
   function handleImageSelect(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    setImageFile(file);
-    setImagePreview(URL.createObjectURL(file));
-  }
-
-  function clearAttachments() {
-    setImageFile(null);
-    setImagePreview(null);
-    setAudioBlob(null);
-    if (fileInputRef.current) fileInputRef.current.value = "";
-  }
-
-  async function toggleRecording() {
-    if (isRecording && mediaRecorderRef.current) {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
-      audioChunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
-      };
-      recorder.onstop = () => {
-        const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
-        setAudioBlob(blob);
-        stream.getTracks().forEach((track) => track.stop());
-      };
-      recorder.start();
-      mediaRecorderRef.current = recorder;
-      setIsRecording(true);
-    } catch {
-      setIsRecording(false);
-    }
-  }
-
-  async function send(e: FormEvent) {
-    e.preventDefault();
-    const text = draft.trim();
-    if (!text && !imageFile) return;
-
-    const userText =
-      text ||
-      (imageFile
-        ? lang === "sw"
-          ? `[Picha imepakiwa${selectedCrop ? `: ${selectedCrop}` : ""}]`
-          : `[Image uploaded${selectedCrop ? `: ${selectedCrop}` : ""}]`
-        : "");
-
-    const userMsg: Message = {
-      id: `u_${Date.now()}`,
-      role: "user",
-      text: userText,
-      imageUrl: imagePreview || undefined,
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = String(reader.result || "");
+      const stats = await computeImageTelemetry(dataUrl);
+      setPendingImageB64(dataUrl);
+      setPendingImageName(file.name);
+      setPendingImageStats(stats);
     };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  }
 
-    setMessages((prev) => [...prev, userMsg]);
-    setDraft("");
-    setIsSending(true);
+  function clearPendingImage() {
+    setPendingImageB64(null);
+    setPendingImageName(null);
+    setPendingImageStats(null);
+  }
+
+  async function askAI(overrideQuery?: string) {
+    const q = (overrideQuery ?? query).trim();
+    if (!q && !pendingImageB64) return;
+
+    const attachedB64 = pendingImageB64;
+    const attachedName = pendingImageName;
+    const attachedStats = pendingImageStats;
+    const displayText = q || (language === "sw" ? "Tambua picha hii ya zao" : "Identify this uploaded plant/crop photo");
+
+    setChatHistory((prev) => [
+      ...prev,
+      {
+        id: Date.now(),
+        role: "user",
+        text: displayText,
+        imagePreview: attachedB64 || undefined,
+        imageName: attachedName || undefined,
+      },
+    ]);
+    setQuery("");
+    clearPendingImage();
+    setLoading(true);
+    setErrorMsg(null);
 
     try {
-      const formData = new FormData();
-      formData.append("question", text || userText);
-      if (imageFile) formData.append("photo", imageFile);
-
       const res = await fetch("/ask", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!res.ok) throw new Error("Backend unavailable");
-      const data = await res.json();
-      if (typeof data.answer !== "string") {
-        throw new Error("Unexpected response from the advisor");
-      }
-      setBackend("online");
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a_${Date.now()}`,
-          role: "advisor",
-          text: data.answer,
-        },
-      ]);
-    } catch {
-      setBackend("offline");
-      const queue = readStorage<QueuedQuery[]>(STORAGE_KEYS.QUEUE, []);
-      queue.push({ text: userText, crop: selectedCrop, lang });
-      writeStorage(STORAGE_KEYS.QUEUE, queue);
-      setQueuedCount(queue.length);
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a_${Date.now()}`,
-          role: "advisor",
-          text:
-            lang === "sw"
-              ? "Seva haipatikani kwa sasa. Swali lako limehifadhiwa na litatumwa kiotomatiki mtandao ukirudi."
-              : "Backend is currently offline. Your query has been queued locally and will sync automatically once connected.",
-          queuedOffline: true,
-        },
-      ]);
-    } finally {
-      clearAttachments();
-      setIsSending(false);
-    }
-  }
-
-  function toggleFarmCrop(crop: string) {
-    setFarm((prev) => {
-      const exists = prev.crops.includes(crop);
-      const nextCrops = exists
-        ? prev.crops.filter((c) => c !== crop)
-        : [...prev.crops, crop];
-
-      if (selectedCrop && !nextCrops.includes(selectedCrop)) {
-        setSelectedCrop(nextCrops[0] || "");
-      }
-      return { ...prev, crops: nextCrops };
-    });
-  }
-
-  async function handleSaveFarm(e: FormEvent) {
-    e.preventDefault();
-    setFarmSavedBanner(true);
-    window.setTimeout(() => setFarmSavedBanner(false), 2500);
-
-    try {
-      const res = await fetch("/api/v1/farms", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          farmer_id: farm.farmerId,
-          full_name: farm.farmerName,
-          location_name: farm.location,
-          acreage: parseFloat(farm.acreage) || 0,
-          crops: farm.crops,
+          query: q,
+          language: language || null,
+          location: location.trim() || null,
+          currency,
+          image_base64: attachedB64,
+          image_filename: attachedName,
+          image_stats: attachedStats,
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        const savedId = data.farmer_id ?? data.id ?? farm.farmerId;
-        if (savedId !== undefined && savedId !== null) {
-          setFarm((prev) => ({ ...prev, farmerId: Number(savedId) }));
-        }
+      if (!res.ok) {
+        throw new Error(`Server returned ${res.status}`);
       }
-    } catch {
-      // Saved locally in state/localStorage until backend is online
+      const data: OrchestratorResponse = await res.json();
+      setChatHistory((prev) => [
+        ...prev,
+        {
+          id: Date.now() + 1,
+          role: "assistant",
+          text: data.answer,
+          response: data,
+        },
+      ]);
+      if (data.routing.selected_agent === "inventory_agent") {
+        loadStorage();
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Request failed");
+    } finally {
+      setLoading(false);
     }
   }
 
-  function handleResetProfile() {
-    setFarm(EMPTY_FARM);
-    setSelectedCrop("");
-    setForecast([]);
-    setCalendar([]);
-    localStorage.removeItem(STORAGE_KEYS.FARM);
+  async function handleAddStock() {
+    setStockMsg(null);
+    try {
+      const res = await fetch("/api/inventory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          crop: addCrop.trim(),
+          quantity_kg: Number(addQty),
+          moisture_pct: Number(addMoisture),
+          facility_id: Number(addFacilityId),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStockMsg(data.detail || "Failed to add stock");
+      } else {
+        setStockMsg(`Stored ${addQty} kg of ${addCrop} in ${data.item.facility_name}.`);
+        loadStorage();
+      }
+    } catch {
+      setStockMsg("Unable to reach backend /api/inventory");
+    }
   }
 
-  const cropChoices = farm.crops.length > 0 ? farm.crops : CROP_OPTIONS;
-  const profileSummary = [farm.farmerName, farm.location].filter(Boolean).join(" • ");
-
   return (
-    <div className="shell">
-      <aside className="sidebar">
-        <p className="brand">Shamba Hai</p>
-        {profileSummary && <p className="brand-sub">{profileSummary}</p>}
-        <nav aria-label="Sidebar nav">
-          <ul>
-            {NAV.map((n) => (
-              <li key={n.href}>
-                <a href={n.href}>{n.label}</a>
-              </li>
-            ))}
-          </ul>
-        </nav>
-      </aside>
+    <div className="shamba-shell">
+      <header className="shamba-header">
+        <div>
+          <h1>Shamba Hai — Farmer Intelligent AI (EN / SW)</h1>
+          <p>8 Specialized Agents &bull; Image Identification &bull; 24+ Crops &bull; Storage Management</p>
+        </div>
+        <div className="shamba-controls">
+          <select
+            className="shamba-select"
+            aria-label="Language"
+            value={language}
+            onChange={(e) => setLanguage(e.target.value as "" | "en" | "sw")}
+          >
+            <option value="">Auto (EN / SW)</option>
+            <option value="en">English (EN)</option>
+            <option value="sw">Kiswahili (SW)</option>
+          </select>
+          <input
+            className="shamba-input"
+            aria-label="Location"
+            value={location}
+            onChange={(e) => setLocation(e.target.value)}
+            placeholder="Location (e.g. Nakuru)"
+          />
+          <select
+            className="shamba-select"
+            aria-label="Currency"
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value)}
+          >
+            <option value="KES">KES</option>
+            <option value="TZS">TZS</option>
+            <option value="UGX">UGX</option>
+            <option value="RWF">RWF</option>
+            <option value="USD">USD</option>
+          </select>
+        </div>
+      </header>
 
-      <main className="main">
-        <header className="topbar" id="home">
-          <div>
-            <h1>{lang === "sw" ? "Dashibodi ya Shamba" : "Farm dashboard"}</h1>
-            <p className="hint" style={{ margin: 0 }}>
-              {lang === "sw"
-                ? "Ushauri wa mazao, hali ya hewa na soko"
-                : "Crop health, weather and market guidance"}
-            </p>
-          </div>
-
-          <div className="topbar-actions">
-            <button
-              type="button"
-              className="lang-btn"
-              onClick={() => setLang((prev) => (prev === "en" ? "sw" : "en"))}
-            >
-              {lang === "en" ? "Kiswahili" : "English"}
-            </button>
-            <span className={`badge ${backend === "offline" ? "offline" : ""}`}>
-              {backend === "offline"
-                ? `Offline${queuedCount > 0 ? ` (${queuedCount} queued)` : ""}`
-                : `Backend: ${backend}`}
+      <main className="shamba-grid">
+        <section className="shamba-card" id="section1">
+          <h2>
+            <span>Ask Shamba Hai AI</span>
+            <span className="muted-meta" style={{ marginTop: 0 }}>
+              {agents.length || 8} Agents Ready
             </span>
-          </div>
-        </header>
+          </h2>
 
-        <section className="card" id="weather">
-          <div className="card-head">
-            <div>
-              <h2>{lang === "sw" ? "Utabiri wa Siku 5" : "5-day outlook"}</h2>
-              <p className="hint">
-                {farm.location
-                  ? farm.location
-                  : lang === "sw"
-                  ? "Weka eneo la shamba lako ili kupata utabiri wa hali ya hewa"
-                  : "Set your farm location in My Farm and connect the backend to load weather"}
-              </p>
-            </div>
-          </div>
-          {forecast.length > 0 ? (
-            <div className="forecast">
-              {forecast.map((d) => (
-                <div className="day" key={d.day}>
-                  {d.day}
-                  <strong>{d.temp}°C</strong>
-                  <span>{d.rain}% rain</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="hint" style={{ margin: 0 }}>
-              {lang === "sw"
-                ? "Hakuna data ya utabiri bado."
-                : "No forecast data loaded yet."}
-            </p>
-          )}
-        </section>
-
-        <section className="card" id="advisor">
-          <div className="card-head">
-            <div>
-              <h2>{lang === "sw" ? "Mshauri wa Mazao (AI)" : "Crop advisor"}</h2>
-              <p className="hint">
-                {lang === "sw"
-                  ? "Pakia picha ya jani, rekodi sauti, au andika swali lako"
-                  : "Upload a leaf photo, record voice, or ask about planting, pests and weather"}
-              </p>
-            </div>
-
-            <div className="crop-picker">
-              <label htmlFor="crop-select" className="hint" style={{ margin: 0 }}>
-                {lang === "sw" ? "Zao:" : "Crop:"}
-              </label>
-              <select
-                id="crop-select"
-                value={selectedCrop}
-                onChange={(e) => setSelectedCrop(e.target.value)}
-                className="select-input"
-              >
-                <option value="">
-                  {lang === "sw" ? "-- Chagua zao --" : "-- Select crop --"}
-                </option>
-                {cropChoices.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="chat" aria-live="polite">
-            {messages.map((m) => (
-              <div key={m.id} className={`msg ${m.role}`}>
-                {m.imageUrl && (
-                  <img src={m.imageUrl} alt="Uploaded crop leaf" className="msg-image" />
-                )}
-                <p className="msg-text">{m.text}</p>
-
-                {m.diagnosis && (
-                  <div className="diag-box">
-                    <div className="diag-meta">
-                      <strong>
-                        {m.diagnosis.crop}
-                        {m.diagnosis.condition ? ` — ${m.diagnosis.condition}` : ""}
-                      </strong>
-                      {m.diagnosis.confidence > 0 && (
-                        <span className="conf-pill">
-                          {Math.round(m.diagnosis.confidence * 100)}%{" "}
-                          {lang === "sw" ? "uhakika" : "confidence"}
-                        </span>
-                      )}
-                    </div>
-
-                    {m.diagnosis.escalateToExpert && (
-                      <div className="escalation-alert" role="alert">
-                        <strong>
-                          {lang === "sw"
-                            ? "Rufaa kwa Mtaalamu wa Kilimo:"
-                            : "Expert Escalation Triggered:"}
-                        </strong>{" "}
-                        {m.diagnosis.escalationReason}
-                      </div>
-                    )}
-
-                    <ul className="diag-list">
-                      {m.diagnosis.prevention && (
-                        <li>
-                          <strong>{lang === "sw" ? "Kinga:" : "Prevention:"}</strong>{" "}
-                          {m.diagnosis.prevention}
-                        </li>
-                      )}
-                      {m.diagnosis.weatherTip && (
-                        <li>
-                          <strong>{lang === "sw" ? "Hali ya Hewa:" : "Weather:"}</strong>{" "}
-                          {m.diagnosis.weatherTip}
-                        </li>
-                      )}
-                      {m.diagnosis.marketTip && (
-                        <li>
-                          <strong>{lang === "sw" ? "Soko:" : "Market:"}</strong>{" "}
-                          {m.diagnosis.marketTip}
-                        </li>
-                      )}
-                    </ul>
-
-                    <div className="diag-actions">
-                      <button
-                        type="button"
-                        className="mini-btn"
-                        onClick={() => speakText(m.text)}
-                      >
-                        🔊 {lang === "sw" ? "Sikiliza" : "Listen"}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {m.queuedOffline && (
-                  <div className="diag-actions" style={{ marginTop: ".4rem" }}>
-                    <span className="hint" style={{ margin: 0 }}>
-                      {lang === "sw"
-                        ? "Imehifadhiwa nje ya mtandao"
-                        : "Queued offline — pending backend sync"}
-                    </span>
-                  </div>
-                )}
+          <div className="chat-feed">
+            {chatHistory.length === 0 && (
+              <div className="chat-bubble assistant">
+                <FormattedAnswer
+                  content={
+                    "**Karibu Shamba Hai!**\n" +
+                    "- Ask any farming question in **English** or **Kiswahili** across **24+ crops**.\n" +
+                    "- Upload a leaf, crop, or pest photo using **Upload Photo** for visual triage (`image_id_agent`)."
+                  }
+                />
               </div>
-            ))}
-          </div>
+            )}
 
-          {imagePreview && (
-            <div className="attachment-bar">
-              <img src={imagePreview} alt="Leaf preview" className="thumb" />
-              <span className="hint" style={{ margin: 0 }}>
-                {imageFile?.name}
-              </span>
-              <button type="button" className="mini-btn" onClick={clearAttachments}>
-                ✕
-              </button>
-            </div>
-          )}
-
-          {audioBlob && !imagePreview && (
-            <div className="attachment-bar">
-              <span className="hint" style={{ margin: 0 }}>
-                🎙️ {lang === "sw" ? "Sauti iko tayari kutumwa" : "Voice note attached"}
-              </span>
-              <button type="button" className="mini-btn" onClick={clearAttachments}>
-                ✕
-              </button>
-            </div>
-          )}
-
-          <form className="composer" onSubmit={send}>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={handleImageSelect}
-              hidden
-            />
-            <button
-              type="button"
-              className="tool-btn"
-              onClick={() => fileInputRef.current?.click()}
-              title={lang === "sw" ? "Pakia picha ya jani" : "Upload leaf photo"}
-            >
-              📷 {lang === "sw" ? "Picha" : "Photo"}
-            </button>
-            <button
-              type="button"
-              className={`tool-btn ${isRecording ? "recording" : ""}`}
-              onClick={toggleRecording}
-              title={lang === "sw" ? "Rekodi sauti" : "Record voice"}
-            >
-              🎙️ {isRecording ? (lang === "sw" ? "Simama" : "Stop") : lang === "sw" ? "Sauti" : "Voice"}
-            </button>
-            <input
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder={
-                lang === "sw"
-                  ? "Andika swali lako hapa..."
-                  : "Type your crop question here..."
-              }
-              aria-label="Message the advisor"
-            />
-            <button type="submit" disabled={isSending}>
-              {isSending ? "..." : lang === "sw" ? "Tuma" : "Send"}
-            </button>
-          </form>
-        </section>
-
-        <section className="card" id="calendar">
-          <h2>{lang === "sw" ? "Kalenda Mahiri ya Kilimo" : "Smart farming calendar"}</h2>
-          <p className="hint">
-            {lang === "sw"
-              ? "Ratiba inayozingatia hali ya hewa na hatua ya mazao"
-              : "Weather-aware planting, spraying and harvest tasks"}
-          </p>
-          {calendar.length > 0 ? (
-            <div className="calendar-list">
-              {calendar.map((item, idx) => (
-                <div className="calendar-item" key={idx}>
-                  <div>
-                    <div className="calendar-top">
-                      <strong>{item.date}</strong>
-                      <span className="crop-tag">{item.crop}</span>
-                      <span className={`priority-tag ${item.priority.toLowerCase()}`}>
-                        {item.priority}
-                      </span>
-                    </div>
-                    <p className="calendar-title">{item.task}</p>
-                    <p className="hint" style={{ margin: 0 }}>
-                      {item.notes}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    onClick={() => speakText(`${item.crop}: ${item.task}. ${item.notes}`)}
-                  >
-                    🔊
-                  </button>
+            {chatHistory.map((turn) =>
+              turn.role === "user" ? (
+                <div key={turn.id} className="chat-bubble user">
+                  <strong>You:</strong> {turn.text}
+                  {turn.imagePreview && (
+                    <img src={turn.imagePreview} alt={turn.imageName || "Uploaded plant"} className="chat-user-img" />
+                  )}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <p className="hint" style={{ margin: 0 }}>
-              {lang === "sw"
-                ? "Hifadhi wasifu wa shamba lako na uunganishe seva ili kuona ratiba."
-                : "Save your farm profile and connect the backend to generate your schedule."}
-            </p>
-          )}
-        </section>
+              ) : (
+                <div key={turn.id} className="chat-bubble assistant">
+                  {turn.response && (
+                    <div className="routing-box">
+                      <span className="pill pill-agent">Agent: {turn.response.routing.selected_agent}</span>
+                      <span className="pill pill-lang">Lang: {turn.response.routing.detected_language.toUpperCase()}</span>
+                      <strong>Confidence: {Math.round(turn.response.routing.confidence * 100)}%</strong>
+                      {turn.response.routing.secondary_agents.length > 0 && (
+                        <span> | + {turn.response.routing.secondary_agents.join(", ")}</span>
+                      )}
+                      <div className="muted-meta" style={{ marginTop: 4 }}>
+                        Keywords: <code>{turn.response.routing.matched_keywords.join(", ") || "fallback"}</code>
+                        {turn.response.routing.extracted_crop && ` • Crop: ${turn.response.routing.extracted_crop}`}
+                        {turn.response.routing.extracted_location && ` • Location: ${turn.response.routing.extracted_location}`}
+                      </div>
+                    </div>
+                  )}
 
-        <section className="card" id="farm">
-          <div className="card-head">
-            <div>
-              <h2>{lang === "sw" ? "Wasifu wa Shamba Langu" : "My farm profile"}</h2>
-              <p className="hint">
-                {lang === "sw"
-                  ? "Jaza taarifa za shamba lako hapa chini"
-                  : "Enter your farm details below to personalize advisories"}
-              </p>
-            </div>
-            {farmSavedBanner && (
-              <span className="badge">{lang === "sw" ? "Imehifadhiwa" : "Saved"}</span>
+                  {turn.response?.primary_result.alerts?.map((a, idx) => (
+                    <div key={idx} className="alert-banner">
+                      {a}
+                    </div>
+                  ))}
+
+                  <FormattedAnswer content={turn.text} />
+
+                  {turn.response && turn.response.primary_result.recommendations.length > 0 && (
+                    <div className="recs-box">
+                      <strong>{turn.response.language === "sw" ? "Mapendekezo:" : "Key Recommendations:"}</strong>
+                      <ul>
+                        {turn.response.primary_result.recommendations.map((rec, i) => (
+                          <li key={i}>{rec}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {turn.response && (
+                    <div className="muted-meta">
+                      APIs used: {turn.response.primary_result.apis_used.join(" | ")}
+                    </div>
+                  )}
+                </div>
+              )
+            )}
+
+            {loading && (
+              <div className="chat-bubble assistant">
+                <em>Querying specialized agent &amp; free public APIs...</em>
+              </div>
             )}
           </div>
 
-          <form className="farm-form" onSubmit={handleSaveFarm}>
-            <div className="farm-grid">
-              <label className="field">
-                <span>{lang === "sw" ? "Jina la Mkulima" : "Farmer name"}</span>
-                <input
-                  value={farm.farmerName}
-                  placeholder={lang === "sw" ? "Weka jina lako" : "Enter farmer name"}
-                  onChange={(e) => setFarm({ ...farm, farmerName: e.target.value })}
-                />
-              </label>
-              <label className="field">
-                <span>{lang === "sw" ? "Eneo / Kata" : "Location / Ward"}</span>
-                <input
-                  value={farm.location}
-                  placeholder={lang === "sw" ? "Weka eneo la shamba" : "Enter farm location"}
-                  onChange={(e) => setFarm({ ...farm, location: e.target.value })}
-                />
-              </label>
-              <label className="field">
-                <span>{lang === "sw" ? "Ukubwa (Ekari)" : "Size (Acres)"}</span>
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0"
-                  value={farm.acreage}
-                  placeholder={lang === "sw" ? "Mfano: 2.0" : "e.g. 2.0"}
-                  onChange={(e) => setFarm({ ...farm, acreage: e.target.value })}
-                />
-              </label>
-            </div>
+          {errorMsg && <div className="alert-banner">{errorMsg}</div>}
 
-            <div className="field" style={{ marginTop: ".75rem" }}>
-              <span>{lang === "sw" ? "Mazao unayolima" : "Active crops"}</span>
-              <div className="chip-row">
-                {CROP_OPTIONS.map((crop) => {
-                  const active = farm.crops.includes(crop);
-                  return (
-                    <button
-                      type="button"
-                      key={crop}
-                      className={`chip ${active ? "active" : ""}`}
-                      onClick={() => toggleFarmCrop(crop)}
-                    >
-                      {crop}
-                    </button>
-                  );
-                })}
+          {pendingImageB64 && (
+            <div className="image-preview-bar">
+              <img src={pendingImageB64} alt="Pending upload" className="image-preview-thumb" />
+              <div style={{ flex: 1 }}>
+                <strong>{pendingImageName}</strong>
+                {pendingImageStats && (
+                  <div className="muted-meta" style={{ marginTop: 2 }}>
+                    {pendingImageStats.width}x{pendingImageStats.height}px &bull; Green {pendingImageStats.green_pct}% &bull;
+                    Yellow {pendingImageStats.yellow_pct}% &bull; Dark/Brown {pendingImageStats.brown_dark_pct}%
+                  </div>
+                )}
               </div>
+              <button className="shamba-btn chip" onClick={clearPendingImage}>
+                Remove
+              </button>
             </div>
+          )}
 
-            <div className="diag-actions" style={{ marginTop: ".9rem" }}>
-              <button type="submit" className="save-btn" style={{ marginTop: 0 }}>
-                {lang === "sw" ? "Hifadhi Wasifu" : "Save farm profile"}
+          <div className="ask-row">
+            <input
+              className="shamba-input ask-text-input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && askAI()}
+              placeholder="Ask in EN or SW, or attach a plant photo..."
+            />
+            <label className="shamba-btn upload-label">
+              Upload Photo
+              <input type="file" accept="image/*" hidden onChange={handleImageSelect} />
+            </label>
+            <button className="shamba-btn primary" onClick={() => askAI()} disabled={loading}>
+              {loading ? "Thinking..." : "Send"}
+            </button>
+          </div>
+
+          <div className="chips-row">
+            {SAMPLE_PROMPTS.map((p) => (
+              <button key={p.label} className="shamba-btn chip" onClick={() => askAI(p.text)}>
+                {p.label}
               </button>
-              <button type="button" className="mini-btn" onClick={handleResetProfile}>
-                {lang === "sw" ? "Futa Taarifa" : "Clear fields"}
-              </button>
-            </div>
-          </form>
+            ))}
+          </div>
+
+          <h2 style={{ marginTop: 18 }}>Specialized Agents</h2>
+          <div className="agents-grid">
+            {agents.map((a) => (
+              <div key={a.name} className="agent-card">
+                <strong>{a.name}</strong>
+                <div className="muted-meta" style={{ marginTop: 4 }}>
+                  {language === "sw" ? a.description_sw : a.description_en}
+                </div>
+              </div>
+            ))}
+          </div>
         </section>
 
-        <footer className="footer">&copy; 2026 Shamba Hai. All rights reserved.</footer>
+        <section className="shamba-card" id="section2">
+          <h2>
+            <span>Inventory &amp; Storage Management</span>
+            <button className="shamba-btn chip" onClick={loadStorage}>
+              Refresh
+            </button>
+          </h2>
+
+          {summary && (
+            <div className="muted-meta" style={{ marginBottom: 10, marginTop: 0 }}>
+              Capacity used:{" "}
+              <strong>
+                {summary.total_used_kg} / {summary.total_capacity_kg} kg ({summary.overall_utilization_pct}%)
+              </strong>{" "}
+              &bull; Value: <strong>KES {summary.estimated_stock_value_kes.toLocaleString()}</strong>
+            </div>
+          )}
+
+          {facilities.map((f) => (
+            <div key={f.id} className="facility-card">
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.86rem" }}>
+                <strong>{f.name}</strong>
+                <span>
+                  {f.used_kg} / {f.capacity_kg} kg ({f.utilization_pct}%)
+                </span>
+              </div>
+              <div className="progress-track">
+                <div className="progress-fill" style={{ width: `${Math.min(f.utilization_pct, 100)}%` }} />
+              </div>
+              <div className="muted-meta" style={{ marginTop: 0 }}>
+                {f.facility_type} &bull; {f.current_temp_c}°C (target {f.target_temp_c}°C) &bull;{" "}
+                {f.current_humidity_pct}% RH
+              </div>
+            </div>
+          ))}
+
+          <h2 style={{ marginTop: 14 }}>Stored Crop Batches (FEFO)</h2>
+          <div style={{ overflowX: "auto" }}>
+            <table className="inv-table">
+              <thead>
+                <tr>
+                  <th>Crop</th>
+                  <th>Qty</th>
+                  <th>Facility</th>
+                  <th>Risk</th>
+                  <th>Days</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((it) => (
+                  <tr key={it.id}>
+                    <td>
+                      <strong>{it.crop}</strong>
+                      <div className="muted-meta" style={{ marginTop: 0 }}>
+                        {it.variety}
+                      </div>
+                    </td>
+                    <td>{it.quantity_kg} kg</td>
+                    <td>{it.facility_name}</td>
+                    <td>
+                      <span className={`pill pill-${it.risk_level}`}>{it.risk_level}</span>
+                    </td>
+                    <td>{it.days_until_expiry}d</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <h2 style={{ marginTop: 16 }}>Quick Add Harvest Batch</h2>
+          <div className="form-grid">
+            <input
+              className="shamba-input"
+              value={addCrop}
+              onChange={(e) => setAddCrop(e.target.value)}
+              placeholder="Crop (e.g. maize)"
+            />
+            <input
+              className="shamba-input"
+              type="number"
+              value={addQty}
+              onChange={(e) => setAddQty(e.target.value)}
+              placeholder="Quantity (kg)"
+            />
+            <input
+              className="shamba-input"
+              type="number"
+              step="0.1"
+              value={addMoisture}
+              onChange={(e) => setAddMoisture(e.target.value)}
+              placeholder="Moisture %"
+            />
+            <select
+              className="shamba-select"
+              value={addFacilityId}
+              onChange={(e) => setAddFacilityId(e.target.value)}
+            >
+              {facilities.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button className="shamba-btn primary" style={{ width: "100%", marginTop: 10 }} onClick={handleAddStock}>
+            Store Harvest Batch
+          </button>
+          {stockMsg && <div className="muted-meta">{stockMsg}</div>}
+        </section>
       </main>
+
+      <footer className="dashboard-footer">
+        <p>&copy; 2026 Shamba Hai. All rights reserved.</p>
+      </footer>
     </div>
   );
 }
