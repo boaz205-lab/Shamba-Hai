@@ -11,6 +11,8 @@ from app.agents.base import BaseAgent
 from app.config import settings
 from app.language import crop_display_name, extract_crop
 from app.models import AgentContext, AgentResult, ImageTelemetry
+from app.services.free_apis import FreeAgriAPIs
+from app.services.open_vision import OpenSourcePlantVision
 
 
 def _decode_image_payload(raw_b64: str) -> tuple[bytes, str]:
@@ -63,8 +65,12 @@ def _extract_dimensions(data: bytes, mime: str) -> tuple[Optional[int], Optional
 
 class ImageIdentificationAgent(BaseAgent):
     name = "image_id_agent"
-    description_en = "Plant, crop, and leaf-symptom identification from uploaded images using visual telemetry, Vision LLM (if keyed), GBIF, and weather."
-    description_sw = "Utambuzi wa mazao, majani, wadudu na magonjwa kupitia picha zilizopakiwa kwa msaada wa GBIF na hali ya hewa."
+    description_en = "Open-source ONNX plant & disease recognition, visual RGB telemetry, Vision LLM (if keyed), GBIF, and weather."
+    description_sw = "Utambuzi wa mazao na magonjwa kwa modeli ya wazi ya ONNX, vipimo vya rangi, GBIF, na hali ya hewa."
+
+    def __init__(self, apis: FreeAgriAPIs, vision: Optional[OpenSourcePlantVision] = None) -> None:
+        super().__init__(apis)
+        self.vision = vision or OpenSourcePlantVision()
 
     def _optional_vision_llm(self, data_url: str, ctx: AgentContext) -> Optional[str]:
         if not settings.llm_api_key or settings.llm_provider != "openai":
@@ -238,7 +244,13 @@ class ImageIdentificationAgent(BaseAgent):
         size_kb = round(len(raw_bytes) / 1024.0, 1)
         digest = hashlib.sha256(raw_bytes).hexdigest()[:10]
 
-        inferred_crop = ctx.crop or extract_crop(ctx.image_filename or "") or "maize"
+        onnx_pred = self.vision.classify(raw_bytes)
+        inferred_crop = (
+            ctx.crop
+            or extract_crop(ctx.image_filename or "")
+            or (onnx_pred.get("inferred_crop") if onnx_pred else None)
+            or "maize"
+        )
         crop_label = crop_display_name(inferred_crop, ctx.language)
         weather = self.apis.get_weather_and_soil_moisture(ctx.lat, ctx.lon)
         ambient_rh = float(weather["current"].get("relative_humidity_2m", 65.0))
@@ -252,6 +264,49 @@ class ImageIdentificationAgent(BaseAgent):
             ctx.image_stats, inferred_crop, ambient_rh, ctx.language
         )
 
+        if onnx_pred and onnx_pred.get("top_label"):
+            top_lbl = onnx_pred["top_label"]
+            top_conf = round(float(onnx_pred["confidence"]) * 100.0, 1)
+            disease_crop = self.vision.infer_crop_from_label(top_lbl)
+            species_preds = onnx_pred.get("species_predictions") or []
+            if species_preds and disease_crop and disease_crop != inferred_crop and not onnx_pred.get("is_healthy"):
+                sp = species_preds[0]
+                sp_conf = round(float(sp["confidence"]) * 100.0, 1)
+                finding = (
+                    f"PlantNet Species ID: {sp['species']} ({sp_conf}%)"
+                    if ctx.language == "en"
+                    else f"Utambuzi wa Mimea (PlantNet): {sp['species']} ({sp_conf}%)"
+                )
+            elif onnx_pred.get("is_healthy"):
+                severity = "LOW"
+                if species_preds and disease_crop and disease_crop != inferred_crop:
+                    sp = species_preds[0]
+                    sp_conf = round(float(sp["confidence"]) * 100.0, 1)
+                    finding = (
+                        f"PlantNet Species ID: {sp['species']} ({sp_conf}%) — Healthy foliage"
+                        if ctx.language == "en"
+                        else f"Utambuzi wa Mimea (PlantNet): {sp['species']} ({sp_conf}%) — Majani yenye afya"
+                    )
+                else:
+                    finding = (
+                        f"ONNX Vision: {top_lbl} ({top_conf}%)"
+                        if ctx.language == "en"
+                        else f"Utambuzi wa ONNX: {top_lbl} ({top_conf}%)"
+                    )
+            else:
+                severity = "HIGH" if any(k in top_lbl.lower() for k in ("blight", "virus", "rot", "bacterial", "greening")) else "MEDIUM"
+                finding = (
+                    f"ONNX Vision: {top_lbl} ({top_conf}%)"
+                    if ctx.language == "en"
+                    else f"Utambuzi wa ONNX: {top_lbl} ({top_conf}%)"
+                )
+                if ambient_rh >= 72.0 and any(k in top_lbl.lower() for k in ("blight", "mold", "rust", "mildew", "spot")):
+                    alerts.append(
+                        f"Unyevu wa hewa ({ambient_rh}%) unaongeza kasi ya {top_lbl}."
+                        if ctx.language == "sw"
+                        else f"Ambient humidity ({ambient_rh}%) increases spread risk for {top_lbl}."
+                    )
+
         dims_str = f"{width}x{height} px" if width and height else "unknown dimensions"
         fname = ctx.image_filename or "uploaded_photo"
         stats_line = ""
@@ -261,7 +316,26 @@ class ImageIdentificationAgent(BaseAgent):
                 f"Green {s.green_pct}% | Yellow {s.yellow_pct}% | Brown/Dark {s.brown_dark_pct}% | White/Pale {s.white_pale_pct}%"
             )
 
+        onnx_line = ""
+        if onnx_pred and onnx_pred.get("top_predictions"):
+            top_list = ", ".join(
+                f"{p['label']} ({round(p['confidence'] * 100, 1)}%)" for p in onnx_pred["top_predictions"]
+            )
+            onnx_line = top_list
+
+        species_line = ""
+        if onnx_pred and onnx_pred.get("species_predictions"):
+            sp_list = ", ".join(
+                f"{p['species']} [{p.get('family', 'Plantae')}] ({round(p['confidence'] * 100, 1)}%)"
+                for p in onnx_pred["species_predictions"]
+            )
+            species_line = sp_list
+
         apis_used = ["Image Byte/Color Analyzer", weather["api"], gbif["api"], wiki["api"]]
+        if onnx_pred:
+            apis_used.insert(0, f"Open-Source ONNX ({onnx_pred['model']})")
+            if onnx_pred.get("species_model"):
+                apis_used.insert(1, f"Open-Source Species ONNX ({onnx_pred['species_model']})")
         if vision_answer:
             apis_used.insert(0, "OpenAI-Compatible Vision LLM")
 
@@ -272,6 +346,10 @@ class ImageIdentificationAgent(BaseAgent):
                 f"- **Zao Linalohusishwa (GBIF):** {gbif.get('scientific_name', inferred_crop)} *(Familia: {gbif.get('family', 'N/A')})*.\n"
                 f"- **Matokeo ya Uchambuzi:** {finding} (**Kiwango cha Tahadhari:** {severity}).\n"
             )
+            if species_line:
+                answer += f"- **Aina ya Mimea (PlantNet 7,806 Species ONNX):** {species_line}.\n"
+            if onnx_line:
+                answer += f"- **Utabiri wa Magonjwa (ONNX Open-Source):** {onnx_line}.\n"
             if stats_line:
                 answer += f"- **Vipimo vya Rangi ya Majani:** {stats_line}.\n"
             if vision_answer:
@@ -291,6 +369,10 @@ class ImageIdentificationAgent(BaseAgent):
                 f"- **Taxonomic Match (GBIF):** {gbif.get('scientific_name', inferred_crop)} *(Family: {gbif.get('family', 'N/A')})*.\n"
                 f"- **Visual Triage Finding:** {finding} (**Severity:** {severity}).\n"
             )
+            if species_line:
+                answer += f"- **Botanical Species (PlantNet 7,806 Species ONNX):** {species_line}.\n"
+            if onnx_line:
+                answer += f"- **Disease Classifier (ONNX Open-Source):** {onnx_line}.\n"
             if stats_line:
                 answer += f"- **Foliage Color Telemetry:** {stats_line}.\n"
             if vision_answer:
@@ -325,7 +407,64 @@ class ImageIdentificationAgent(BaseAgent):
                 "digest": digest,
                 "severity": severity,
                 "inferred_crop": inferred_crop,
+                "onnx_vision": onnx_pred,
                 "vision_llm_used": bool(vision_answer),
                 "image_stats": ctx.image_stats.model_dump() if ctx.image_stats else None,
             },
         )
+
+    def identify_realtime(
+        self,
+        image_base64: str,
+        image_filename: Optional[str] = None,
+        image_stats: Optional[ImageTelemetry] = None,
+        language: str = "en",
+    ) -> dict[str, Any]:
+        """Low-latency local ONNX plant species + disease identification without external HTTP blocking."""
+        raw_bytes, mime = _decode_image_payload(image_base64)
+        width, height = _extract_dimensions(raw_bytes, mime)
+        onnx_pred = self.vision.classify(raw_bytes)
+
+        inferred_crop = (
+            extract_crop(image_filename or "")
+            or (onnx_pred.get("inferred_crop") if onnx_pred else None)
+            or "maize"
+        )
+        crop_label = crop_display_name(inferred_crop, "sw" if language == "sw" else "en")
+        finding, severity, action_rec, _ = self._classify_from_telemetry(
+            image_stats, inferred_crop, 65.0, "sw" if language == "sw" else "en"
+        )
+        if onnx_pred and onnx_pred.get("top_label"):
+            top_lbl = onnx_pred["top_label"]
+            top_conf = round(float(onnx_pred["confidence"]) * 100.0, 1)
+            disease_crop = self.vision.infer_crop_from_label(top_lbl)
+            species_preds = onnx_pred.get("species_predictions") or []
+            if species_preds and disease_crop and disease_crop != inferred_crop and not onnx_pred.get("is_healthy"):
+                sp = species_preds[0]
+                sp_conf = round(float(sp["confidence"]) * 100.0, 1)
+                finding = f"{sp['species']} ({sp_conf}%)"
+            elif onnx_pred.get("is_healthy"):
+                severity = "LOW"
+                if species_preds and disease_crop and disease_crop != inferred_crop:
+                    sp = species_preds[0]
+                    sp_conf = round(float(sp["confidence"]) * 100.0, 1)
+                    finding = f"{sp['species']} ({sp_conf}%) — Healthy"
+                else:
+                    finding = f"{top_lbl} ({top_conf}%)"
+            else:
+                finding = f"{top_lbl} ({top_conf}%)"
+                severity = "HIGH" if any(k in top_lbl.lower() for k in ("blight", "virus", "rot", "bacterial", "greening")) else "MEDIUM"
+
+        return {
+            "crop": inferred_crop,
+            "crop_label": crop_label,
+            "finding": finding,
+            "severity": severity,
+            "recommendation": action_rec,
+            "width": width,
+            "height": height,
+            "inference_ms": onnx_pred.get("inference_ms") if onnx_pred else 0.0,
+            "top_predictions": onnx_pred.get("top_predictions", []) if onnx_pred else [],
+            "species_predictions": onnx_pred.get("species_predictions", []) if onnx_pred else [],
+            "species_model_active": bool(onnx_pred and onnx_pred.get("species_model")),
+        }
