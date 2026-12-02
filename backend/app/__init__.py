@@ -1,0 +1,1 @@
+"""Farmer Intelligent AI package."""
