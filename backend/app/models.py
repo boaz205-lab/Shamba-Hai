@@ -112,3 +112,27 @@ class InventoryAdjustRequest(BaseModel):
     delta_kg: float = Field(..., description="Positive to add stock, negative to dispatch/sell/spoilage")
     action: str = Field(default="adjust", description="restock | dispatch | sell | spoilage | adjust")
     notes: str = Field(default="")
+
+
+class FarmStartupConfig(BaseModel):
+    location: str = Field(default="Nakuru, Kenya")
+    lat: float = Field(default=-0.3031, ge=-90, le=90)
+    lon: float = Field(default=36.0800, ge=-180, le=180)
+    currency: str = Field(default="KES")
+    language: str = Field(default="auto")
+    farm_type: str = Field(default="Mixed Crops")
+    custom_prompt_context: str = Field(default="")
+    starter_prompt: str = Field(default="")
+    configured_on_startup: bool = Field(default=False)
+
+
+class FarmStartupConfigUpdate(BaseModel):
+    location: Optional[str] = None
+    lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    lon: Optional[float] = Field(default=None, ge=-180, le=180)
+    currency: Optional[str] = None
+    language: Optional[Literal["auto", "en", "sw"]] = None
+    farm_type: Optional[str] = None
+    custom_prompt_context: Optional[str] = None
+    starter_prompt: Optional[str] = None
+    geocode_if_location_only: bool = True
