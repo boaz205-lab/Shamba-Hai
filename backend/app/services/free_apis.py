@@ -1,27 +1,69 @@
 from __future__ import annotations
 
+import re
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from app.config import settings
+from app.config import get_runtime_config, settings
 from app.services.http_client import ResilientHttpClient
+
+EAST_AFRICA_COUNTRY_CODES = {"KE", "TZ", "UG", "RW", "BI", "ET"}
 
 FALLBACK_COORDS: dict[str, tuple[float, float, str]] = {
     "nakuru": (-0.3031, 36.0800, "Nakuru, Kenya"),
+    "njoro": (-0.3335, 35.9431, "Njoro, Nakuru, Kenya"),
+    "molo": (-0.2485, 35.7372, "Molo, Nakuru, Kenya"),
+    "rongai": (-0.1733, 35.8638, "Rongai, Nakuru, Kenya"),
+    "subukia": (-0.0040, 36.2292, "Subukia, Nakuru, Kenya"),
+    "naivasha": (-0.7172, 36.4310, "Naivasha, Kenya"),
+    "gilgil": (-0.4937, 36.3173, "Gilgil, Kenya"),
     "nairobi": (-1.2864, 36.8172, "Nairobi, Kenya"),
-    "eldoret": (0.5143, 35.2698, "Eldoret, Kenya"),
-    "kisumu": (-0.0917, 34.7680, "Kisumu, Kenya"),
-    "mombasa": (-4.0435, 39.6682, "Mombasa, Kenya"),
+    "kiambu": (-1.1714, 36.8356, "Kiambu, Kenya"),
+    "limuru": (-1.1066, 36.6426, "Limuru, Kenya"),
+    "thika": (-1.0332, 37.0693, "Thika, Kenya"),
+    "murang'a": (-0.7167, 37.1500, "Murang'a, Kenya"),
+    "muranga": (-0.7167, 37.1500, "Murang'a, Kenya"),
     "nyeri": (-0.4197, 36.9553, "Nyeri, Kenya"),
+    "karatina": (-0.4832, 37.1274, "Karatina, Nyeri, Kenya"),
+    "mwea": (-0.6833, 37.3667, "Mwea, Kirinyaga, Kenya"),
+    "embu": (-0.5311, 37.4506, "Embu, Kenya"),
     "meru": (0.0463, 37.6559, "Meru, Kenya"),
+    "timau": (0.0833, 37.2500, "Timau, Meru, Kenya"),
+    "nanyuki": (0.0167, 37.0667, "Nanyuki, Kenya"),
+    "nyahururu": (0.0421, 36.3673, "Nyahururu, Kenya"),
+    "ol kalou": (-0.2700, 36.3800, "Ol Kalou, Nyandarua, Kenya"),
+    "eldoret": (0.5143, 35.2698, "Eldoret, Kenya"),
     "kitale": (1.0157, 35.0062, "Kitale, Kenya"),
+    "kapsabet": (0.2039, 35.1050, "Kapsabet, Nandi, Kenya"),
+    "kabarnet": (0.4919, 35.7430, "Kabarnet, Baringo, Kenya"),
+    "kericho": (-0.3677, 35.2831, "Kericho, Kenya"),
+    "bomet": (-0.7813, 35.3416, "Bomet, Kenya"),
+    "sotik": (-0.6806, 35.1119, "Sotik, Bomet, Kenya"),
+    "kisumu": (-0.0917, 34.7680, "Kisumu, Kenya"),
+    "kisii": (-0.6773, 34.7796, "Kisii, Kenya"),
+    "kakamega": (0.2827, 34.7519, "Kakamega, Kenya"),
+    "bungoma": (0.5635, 34.5606, "Bungoma, Kenya"),
+    "machakos": (-1.5177, 37.2634, "Machakos, Kenya"),
+    "narok": (-1.0876, 35.8608, "Narok, Kenya"),
+    "mombasa": (-4.0435, 39.6682, "Mombasa, Kenya"),
+    "kilifi": (-3.6305, 39.8499, "Kilifi, Kenya"),
     "arusha": (-3.3869, 36.6830, "Arusha, Tanzania"),
+    "karatu": (-3.3375, 35.6725, "Karatu, Arusha, Tanzania"),
+    "moshi": (-3.3500, 37.3333, "Moshi, Kilimanjaro, Tanzania"),
+    "hai": (-3.2333, 37.2167, "Hai, Kilimanjaro, Tanzania"),
+    "lushoto": (-4.7833, 38.2833, "Lushoto, Tanga, Tanzania"),
+    "babati": (-4.2167, 35.7500, "Babati, Manyara, Tanzania"),
     "morogoro": (-6.8278, 37.6591, "Morogoro, Tanzania"),
     "dodoma": (-6.1630, 35.7516, "Dodoma, Tanzania"),
     "mbeya": (-8.9094, 33.4608, "Mbeya, Tanzania"),
     "mwanza": (-2.5164, 32.9175, "Mwanza, Tanzania"),
+    "iringa": (-7.7667, 35.7000, "Iringa, Tanzania"),
     "kampala": (0.3476, 32.5825, "Kampala, Uganda"),
+    "mbale": (1.0821, 34.1750, "Mbale, Uganda"),
+    "jinja": (0.4390, 33.2032, "Jinja, Uganda"),
+    "kabale": (-1.2486, 29.9899, "Kabale, Uganda"),
+    "fort portal": (0.6710, 30.2750, "Fort Portal, Uganda"),
     "kigali": (-1.9441, 30.0619, "Kigali, Rwanda"),
 }
 
@@ -33,30 +75,62 @@ class FreeAgriAPIs:
         self.http = http_client or ResilientHttpClient(timeout_seconds=settings.http_timeout_seconds)
 
     def geocode_location(self, location_name: str) -> dict[str, Any]:
-        key = location_name.strip().lower().split(",")[0].strip()
+        cleaned = location_name.strip()
+        # Allow direct local GPS coordinates like "-0.3335, 35.9431"
+        coord_match = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$", cleaned)
+        if coord_match:
+            lat = round(float(coord_match.group(1)), 4)
+            lon = round(float(coord_match.group(2)), 4)
+            if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                return {
+                    "lat": lat,
+                    "lon": lon,
+                    "label": f"Farm GPS ({lat:.4f}, {lon:.4f})",
+                    "live": False,
+                    "precision": "gps",
+                    "api": "Direct Local GPS Coordinates",
+                }
+
+        key = cleaned.lower().split(",")[0].strip()
         data = self.http.get_json(
             "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": location_name, "count": 1, "language": "en", "format": "json"},
+            params={"name": cleaned, "count": 5, "language": "en", "format": "json"},
         )
         if data and data.get("results"):
-            top = data["results"][0]
-            label = ", ".join(p for p in [top.get("name"), top.get("country")] if p)
+            results = data["results"]
+            ea_match = next((r for r in results if r.get("country_code") in EAST_AFRICA_COUNTRY_CODES), None)
+            top = ea_match or results[0]
+            parts = [top.get("name"), top.get("admin2"), top.get("admin1"), top.get("country")]
+            deduped: list[str] = []
+            for p in parts:
+                if p and p not in deduped:
+                    deduped.append(p)
             return {
-                "lat": float(top["latitude"]),
-                "lon": float(top["longitude"]),
-                "label": label or location_name,
+                "lat": round(float(top["latitude"]), 4),
+                "lon": round(float(top["longitude"]), 4),
+                "label": ", ".join(deduped[:3]) or cleaned,
                 "live": True,
+                "precision": "local",
                 "api": "Open-Meteo Geocoding API",
             }
         if key in FALLBACK_COORDS:
             lat, lon, label = FALLBACK_COORDS[key]
-            return {"lat": lat, "lon": lon, "label": label, "live": False, "api": "Local East Africa Gazetteer"}
+            return {
+                "lat": round(lat, 4),
+                "lon": round(lon, 4),
+                "label": label,
+                "live": False,
+                "precision": "local_gazetteer",
+                "api": "Local East Africa Gazetteer",
+            }
+        cfg = get_runtime_config()
         return {
-            "lat": settings.default_lat,
-            "lon": settings.default_lon,
-            "label": settings.default_location,
+            "lat": round(float(cfg["lat"]), 4),
+            "lon": round(float(cfg["lon"]), 4),
+            "label": str(cfg["location"]),
             "live": False,
-            "api": "Default Farm Coordinates",
+            "precision": "configured_default",
+            "api": "Configured Farm Coordinates",
         }
 
     def get_weather_and_soil_moisture(self, lat: float, lon: float) -> dict[str, Any]:
