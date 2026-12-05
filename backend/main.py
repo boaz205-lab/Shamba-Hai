@@ -33,7 +33,7 @@ def create_app(orchestrator: Optional[FarmerOrchestrator] = None) -> FastAPI:
 
     app = FastAPI(
         title="Shamba-Hai",
-        description="Shamba-Hai bilingual (EN / SW) agricultural intelligence backend with 8 specialized agents, real-time ONNX plant identification, and storage management.",
+        description="Shamba-Hai bilingual (EN / SW) agricultural intelligence backend with 9 specialized agents, real-time ONNX plant identification, symptom triage, dairy & poultry advisory, and storage management.",
         version="1.2.0",
         lifespan=lifespan,
     )
