@@ -183,9 +183,8 @@ class CropIntelAgent(BaseAgent):
     description_en = "Crop biology, 24+ East African & global crop profiles, climate suitability, varieties, and yield benchmarks."
     description_sw = "Taarifa za kisayansi kwa mazao 24+, mbegu bora, mwinuko, kustawi kulingana na hali ya hewa, na mavuno."
 
-    def handle(self, ctx: AgentContext) -> AgentResult:
-        crop = ctx.crop or "maize"
-        profile = CROP_PROFILES.get(crop) or {
+    def _profile_for(self, crop: str) -> dict[str, Any]:
+        return CROP_PROFILES.get(crop) or {
             "scientific": crop.replace("_", " ").title(),
             "wiki_en": crop.replace("_", " ").title(),
             "wiki_sw": crop_display_name(crop, "sw"),
@@ -198,74 +197,95 @@ class CropIntelAgent(BaseAgent):
             "varieties": "Certified local agro-dealer varieties",
             "yield_acre": "Consult local extension baseline",
         }
-        crop_label = crop_display_name(crop, ctx.language)
 
-        gbif = self.apis.get_gbif_species(profile["scientific"])
-        wiki = self.apis.get_wikipedia_summary(
-            profile["wiki_sw"] if ctx.language == "sw" else profile["wiki_en"],
-            lang=ctx.language,
-        )
+    def handle(self, ctx: AgentContext) -> AgentResult:
+        crops = ctx.crops or ([ctx.crop] if ctx.crop else ["maize"])
         weather = self.apis.get_weather_and_soil_moisture(ctx.lat, ctx.lon)
         nasa = self.apis.get_nasa_power_agro(ctx.lat, ctx.lon)
-
         cur_temp = float(weather["current"].get("temperature_2m", 22.0))
-        tmin, tmax = profile["temp_min"], profile["temp_max"]
-        if tmin <= cur_temp <= tmax:
-            suitability_en = f"SUITABLE ({cur_temp}°C is within optimal {tmin}-{tmax}°C)"
-            suitability_sw = f"INAFAA ({cur_temp}°C iko ndani ya kiwango bora cha {tmin}-{tmax}°C)"
-        elif cur_temp < tmin:
-            suitability_en = f"COOLER THAN OPTIMAL ({cur_temp}°C vs {tmin}-{tmax}°C)"
-            suitability_sw = f"BARIDI KIDOGO ({cur_temp}°C ikilinganishwa na {tmin}-{tmax}°C)"
-        else:
-            suitability_en = f"WARMER THAN OPTIMAL ({cur_temp}°C vs {tmin}-{tmax}°C)"
-            suitability_sw = f"JOTO KIDOGO ({cur_temp}°C ikilinganishwa na {tmin}-{tmax}°C)"
 
-        apis_used = [gbif["api"], wiki["api"], weather["api"], nasa["api"]]
-        wiki_snippet = (wiki.get("extract") or "")[:260].strip()
+        sections: list[str] = []
+        summary_points: list[str] = []
+        apis_used: list[str] = [weather["api"], nasa["api"]]
+        first_profile = self._profile_for(crops[0])
+        first_gbif: dict[str, Any] = {}
+
+        for idx, crop in enumerate(crops):
+            profile = self._profile_for(crop)
+            crop_label = crop_display_name(crop, ctx.language)
+            gbif = self.apis.get_gbif_species(profile["scientific"])
+            wiki = (
+                self.apis.get_wikipedia_summary(
+                    profile["wiki_sw"] if ctx.language == "sw" else profile["wiki_en"],
+                    lang=ctx.language,
+                )
+                if idx == 0
+                else {}
+            )
+            if idx == 0:
+                first_gbif = gbif
+                for a in (gbif["api"], wiki["api"]):
+                    if a not in apis_used:
+                        apis_used.append(a)
+
+            tmin, tmax = profile["temp_min"], profile["temp_max"]
+            if tmin <= cur_temp <= tmax:
+                suitability_en = f"SUITABLE ({cur_temp}°C is within optimal {tmin}-{tmax}°C)"
+                suitability_sw = f"INAFAA ({cur_temp}°C iko ndani ya kiwango bora cha {tmin}-{tmax}°C)"
+            elif cur_temp < tmin:
+                suitability_en = f"COOLER THAN OPTIMAL ({cur_temp}°C vs {tmin}-{tmax}°C)"
+                suitability_sw = f"BARIDI KIDOGO ({cur_temp}°C ikilinganishwa na {tmin}-{tmax}°C)"
+            else:
+                suitability_en = f"WARMER THAN OPTIMAL ({cur_temp}°C vs {tmin}-{tmax}°C)"
+                suitability_sw = f"JOTO KIDOGO ({cur_temp}°C ikilinganishwa na {tmin}-{tmax}°C)"
+
+            wiki_snippet = (wiki.get("extract") or "")[:260].strip()
+            if ctx.language == "sw":
+                sec = (
+                    f"**Ujasusi wa Zao: {crop_label} ({gbif.get('scientific_name', profile['scientific'])}) — {ctx.location}**\n"
+                    f"- **Kustawi kwa sasa:** {suitability_sw}.\n"
+                    f"- **Familia (GBIF):** {gbif.get('family', 'N/A')} | **Mwinuko:** {profile['altitude_m']} | **pH Bora:** {profile['ph_range']}.\n"
+                    f"- **Muda wa kukomaa:** {profile['maturity_days']} | **Mahitaji ya mvua:** {profile['rain_season_mm']}.\n"
+                    f"- **Mbegu/Aina bora:** {profile['varieties']}.\n"
+                    f"- **Mavuno tarajiwa:** {profile['yield_acre']}."
+                )
+                if idx == 0:
+                    sec += f"\n- **Hali ya NASA POWER (siku 7):** Joto wastani {nasa.get('avg_temp_c')}°C, Mionzi ya jua {nasa.get('avg_solar_kwh_m2_day')} kWh/m²/siku, Mvua {nasa.get('recent_7d_rain_mm')} mm."
+                if wiki_snippet:
+                    sec += f"\n- **Muhtasari (Wikipedia):** {wiki_snippet}..."
+            else:
+                sec = (
+                    f"**Crop Intelligence: {crop_label} ({gbif.get('scientific_name', profile['scientific'])}) — {ctx.location}**\n"
+                    f"- **Current Climate Fit:** {suitability_en}.\n"
+                    f"- **Taxonomy (GBIF):** Family {gbif.get('family', 'N/A')} | **Altitude:** {profile['altitude_m']} | **Optimal Soil pH:** {profile['ph_range']}.\n"
+                    f"- **Maturity Window:** {profile['maturity_days']} | **Seasonal Rainfall:** {profile['rain_season_mm']}.\n"
+                    f"- **Recommended Varieties:** {profile['varieties']}.\n"
+                    f"- **Expected Yield:** {profile['yield_acre']}."
+                )
+                if idx == 0:
+                    sec += f"\n- **NASA POWER Agro-7d:** Avg Temp {nasa.get('avg_temp_c')}°C, Solar {nasa.get('avg_solar_kwh_m2_day')} kWh/m²/day, Recent Rain {nasa.get('recent_7d_rain_mm')} mm."
+                if wiki_snippet:
+                    sec += f"\n- **Reference Summary (Wikipedia):** {wiki_snippet}..."
+            sections.append(sec)
+            summary_points.append(f"{crop_label}: {suitability_sw if ctx.language == 'sw' else suitability_en}")
 
         if ctx.language == "sw":
-            answer = (
-                f"**Ujasusi wa Zao: {crop_label} ({gbif.get('scientific_name', profile['scientific'])}) — {ctx.location}**\n"
-                f"- **Kustawi kwa sasa:** {suitability_sw}.\n"
-                f"- **Familia (GBIF):** {gbif.get('family', 'N/A')} | **Mwinuko:** {profile['altitude_m']} | **pH Bora:** {profile['ph_range']}.\n"
-                f"- **Muda wa kukomaa:** {profile['maturity_days']} | **Mahitaji ya mvua:** {profile['rain_season_mm']}.\n"
-                f"- **Mbegu/Aina bora:** {profile['varieties']}.\n"
-                f"- **Mavuno tarajiwa:** {profile['yield_acre']}.\n"
-                f"- **Hali ya NASA POWER (siku 7):** Joto wastani {nasa.get('avg_temp_c')}°C, Mionzi ya jua {nasa.get('avg_solar_kwh_m2_day')} kWh/m²/siku, Mvua {nasa.get('recent_7d_rain_mm')} mm."
-            )
-            if wiki_snippet:
-                answer += f"\n- **Muhtasari (Wikipedia):** {wiki_snippet}..."
             recs = [
-                f"Chagua mbegu zilizoidhinishwa kama {profile['varieties'].split(',')[0].strip()} kulingana na mwinuko wa {ctx.location}.",
-                f"Hakikisha pH ya udongo iko kati ya {profile['ph_range']} kabla ya kupanda.",
+                f"Chagua mbegu zilizoidhinishwa kama {first_profile['varieties'].split(',')[0].strip()} kulingana na mwinuko wa {ctx.location}.",
+                f"Hakikisha pH ya udongo iko kati ya {first_profile['ph_range']} kabla ya kupanda.",
             ]
         else:
-            answer = (
-                f"**Crop Intelligence: {crop_label} ({gbif.get('scientific_name', profile['scientific'])}) — {ctx.location}**\n"
-                f"- **Current Climate Fit:** {suitability_en}.\n"
-                f"- **Taxonomy (GBIF):** Family {gbif.get('family', 'N/A')} | **Altitude:** {profile['altitude_m']} | **Optimal Soil pH:** {profile['ph_range']}.\n"
-                f"- **Maturity Window:** {profile['maturity_days']} | **Seasonal Rainfall:** {profile['rain_season_mm']}.\n"
-                f"- **Recommended Varieties:** {profile['varieties']}.\n"
-                f"- **Expected Yield:** {profile['yield_acre']}.\n"
-                f"- **NASA POWER Agro-7d:** Avg Temp {nasa.get('avg_temp_c')}°C, Solar {nasa.get('avg_solar_kwh_m2_day')} kWh/m²/day, Recent Rain {nasa.get('recent_7d_rain_mm')} mm."
-            )
-            if wiki_snippet:
-                answer += f"\n- **Reference Summary (Wikipedia):** {wiki_snippet}..."
             recs = [
-                f"Select certified seed such as {profile['varieties'].split(',')[0].strip()} matched to {ctx.location}'s altitude.",
-                f"Verify soil pH stays within {profile['ph_range']} for peak nutrient uptake.",
+                f"Select certified seed such as {first_profile['varieties'].split(',')[0].strip()} matched to {ctx.location}'s altitude.",
+                f"Verify soil pH stays within {first_profile['ph_range']} for peak nutrient uptake.",
             ]
 
         return AgentResult(
             agent_name=self.name,
             language=ctx.language,
-            answer=answer,
-            summary_points=[
-                f"Scientific: {gbif.get('scientific_name', profile['scientific'])}",
-                f"Varieties: {profile['varieties']}",
-                f"Climate fit: {suitability_sw if ctx.language == 'sw' else suitability_en}",
-            ],
+            answer="\n\n".join(sections),
+            summary_points=summary_points,
             recommendations=recs,
             apis_used=apis_used,
-            data={"crop": crop, "profile": profile, "gbif": gbif, "nasa_power": nasa, "current_weather": weather["current"]},
+            data={"crop": crops[0], "crops": crops, "profile": first_profile, "gbif": first_gbif, "nasa_power": nasa, "current_weather": weather["current"]},
         )
