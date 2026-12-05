@@ -17,6 +17,7 @@ interface RoutingDecision {
   matched_keywords: string[];
   detected_language: "en" | "sw";
   extracted_crop: string | null;
+  extracted_crops?: string[];
   extracted_location: string | null;
 }
 
@@ -35,6 +36,9 @@ interface OrchestratorResponse {
   routing: RoutingDecision;
   primary_result: AgentResult;
   answer: string;
+  clarity_score?: number;
+  needs_clarification?: boolean;
+  follow_up_questions?: string[];
 }
 
 interface FarmStartupConfig {
@@ -56,6 +60,13 @@ interface ChatTurn {
   imagePreview?: string;
   imageName?: string;
   response?: OrchestratorResponse;
+}
+
+interface ChatSession {
+  id: string;
+  title: string;
+  updatedAt: number;
+  turns: ChatTurn[];
 }
 
 interface StorageFacility {
@@ -101,13 +112,15 @@ interface RealtimeIdResult {
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const LOCAL_CONFIG_KEY = "shamba_hai_farm_config";
+const LOCAL_CHAT_SESSIONS_KEY = "shamba_hai_chat_sessions";
+const LOCAL_THEME_KEY = "shamba_hai_theme";
 
 const FARM_TYPE_OPTIONS = [
   { value: "Mixed Crops", en: "Mixed Crops", sw: "Mazao Mchanganyiko" },
   { value: "Cereals & Grains", en: "Cereals & Grains (Maize, Rice, Sorghum)", sw: "Nafaka (Mahindi, Mpunga, Mtama)" },
   { value: "Horticulture & Vegetables", en: "Horticulture (Tomatoes, Onions, Kale)", sw: "Mboga na Matunda" },
   { value: "Cash & Tree Crops", en: "Cash & Tree Crops (Coffee, Tea, Avocado)", sw: "Mazao ya Biashara & Miti" },
-  { value: "Dairy & Fodder", en: "Dairy & Fodder", sw: "Mifugo ya Maziwa & Malisho" },
+  { value: "Dairy & Poultry", en: "Dairy Cattle & Poultry", sw: "Mifugo (Ng'ombe wa Maziwa & Kuku)" },
   { value: "Dryland / Arid Farming", en: "Dryland / Arid Farming", sw: "Kilimo cha Ukame" },
 ];
 
@@ -251,6 +264,94 @@ function CloseIcon() {
   );
 }
 
+function HistoryIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <polyline points="12 7 12 12 15 14" />
+    </svg>
+  );
+}
+
+function InventoryIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 9l9-6 9 6v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      <polyline points="9 22 9 12 15 12 15 22" />
+    </svg>
+  );
+}
+
+function SettingsIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+
+function ChatIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+  );
+}
+
+function LeafIcon() {
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#22c55e" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
+      <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" />
+    </svg>
+  );
+}
+
+function SunIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2" />
+      <path d="M12 20v2" />
+      <path d="m4.93 4.93 1.41 1.41" />
+      <path d="m17.66 17.66 1.41 1.41" />
+      <path d="M2 12h2" />
+      <path d="M20 12h2" />
+      <path d="m6.34 17.66-1.41 1.41" />
+      <path d="m19.07 4.93-1.41 1.41" />
+    </svg>
+  );
+}
+
+function MoonIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+    </svg>
+  );
+}
+
+function GlobeIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" />
+      <path d="M2 12h20" />
+      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+    </svg>
+  );
+}
+
+function ImageGalleryIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <circle cx="8.5" cy="8.5" r="1.5" />
+      <polyline points="21 15 16 10 5 21" />
+    </svg>
+  );
+}
+
 function UploadPhotoIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -273,14 +374,28 @@ function LiveScanIcon() {
 }
 
 function App() {
-  const [sidebarTab, setSidebarTab] = useState<"settings" | "inventory">("settings");
+  const [sidebarTab, setSidebarTab] = useState<"history" | "settings">("history");
+  const [activePage, setActivePage] = useState<"chat" | "inventory">("chat");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_THEME_KEY);
+      if (saved === "light" || saved === "dark") return saved;
+      if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
+        return "dark";
+      }
+    } catch {
+      // Ignore
+    }
+    return "light";
+  });
 
   const [query, setQuery] = useState("");
   const [language, setLanguage] = useState<"auto" | "en" | "sw">("auto");
   const [location, setLocation] = useState("Nakuru, Kenya");
   const [lat, setLat] = useState<number>(-0.3031);
   const [lon, setLon] = useState<number>(36.08);
+  const lastSavedLocationRef = useRef<string>("Nakuru, Kenya");
   const [currency, setCurrency] = useState("KES");
   const [farmType, setFarmType] = useState("Mixed Crops");
   const [customPromptContext, setCustomPromptContext] = useState("");
@@ -292,6 +407,21 @@ function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
+  const [chatSessions, setChatSessions] = useState<ChatSession[]>(() => {
+    try {
+      const raw = localStorage.getItem(LOCAL_CHAT_SESSIONS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => `chat-${Date.now()}`);
+  const [replyContextQuery, setReplyContextQuery] = useState<string | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const [imageMenuOpen, setImageMenuOpen] = useState(false);
+  const imageMenuRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [pendingImageB64, setPendingImageB64] = useState<string | null>(null);
   const [pendingImageName, setPendingImageName] = useState<string | null>(null);
@@ -315,6 +445,47 @@ function App() {
   const [stockMsg, setStockMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   const isSw = language === "sw";
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(LOCAL_THEME_KEY, theme);
+    } catch {
+      // Ignore
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    if (!imageMenuOpen) return;
+    function onDocClick(e: MouseEvent) {
+      if (imageMenuRef.current && !imageMenuRef.current.contains(e.target as Node)) {
+        setImageMenuOpen(false);
+      }
+    }
+    function onEsc(e: KeyboardEvent) {
+      if (e.key === "Escape") setImageMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onEsc);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onEsc);
+    };
+  }, [imageMenuOpen]);
+
+  async function toggleLanguage() {
+    const nextLang: "en" | "sw" = language === "sw" ? "en" : "sw";
+    setLanguage(nextLang);
+    try {
+      await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ language: nextLang }),
+      });
+    } catch {
+      // Non-fatal if offline
+    }
+  }
 
   const loadStorage = useCallback(async () => {
     try {
@@ -375,6 +546,7 @@ function App() {
           const cfg: FarmStartupConfig = await cfgRes.json();
           if (!cancelled) {
             setLocation(cfg.location);
+            lastSavedLocationRef.current = cfg.location;
             setLat(cfg.lat);
             setLon(cfg.lon);
             setCurrency(cfg.currency);
@@ -384,9 +556,6 @@ function App() {
             setStarterPrompt(cfg.starter_prompt || "");
             if (cfg.starter_prompt) {
               setQuery((prev) => prev || cfg.starter_prompt);
-            }
-            if (!cfg.configured_on_startup) {
-              setSidebarTab("settings");
             }
           }
         }
@@ -457,15 +626,72 @@ function App() {
     );
   }
 
+  useEffect(() => {
+    if (chatHistory.length === 0) return;
+    const firstUserTurn = chatHistory.find((t) => t.role === "user");
+    const rawTitle = firstUserTurn?.text?.trim() || "Shamba Hai Chat";
+    const title = rawTitle.length > 48 ? `${rawTitle.slice(0, 48)}…` : rawTitle;
+    setChatSessions((prev) => {
+      const updatedSession: ChatSession = {
+        id: activeSessionId,
+        title,
+        updatedAt: Date.now(),
+        turns: chatHistory.map((t) => ({ ...t, imagePreview: undefined })),
+      };
+      const next = [updatedSession, ...prev.filter((s) => s.id !== activeSessionId)].slice(0, 25);
+      try {
+        localStorage.setItem(LOCAL_CHAT_SESSIONS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, [chatHistory, activeSessionId]);
+
+  function startNewChat() {
+    setChatHistory([]);
+    setActiveSessionId(`chat-${Date.now()}`);
+    setReplyContextQuery(null);
+    setErrorMsg(null);
+    setActivePage("chat");
+  }
+
+  function loadChatSession(session: ChatSession) {
+    setActiveSessionId(session.id);
+    setChatHistory(session.turns || []);
+    setReplyContextQuery(null);
+    setErrorMsg(null);
+    setActivePage("chat");
+    setSidebarOpen(false);
+  }
+
+  function deleteChatSession(sessionId: string) {
+    setChatSessions((prev) => {
+      const next = prev.filter((s) => s.id !== sessionId);
+      try {
+        localStorage.setItem(LOCAL_CHAT_SESSIONS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+    if (sessionId === activeSessionId) {
+      startNewChat();
+    }
+  }
+
   async function saveStartupSetup(e: FormEvent) {
     e.preventDefault();
     setSavingSetup(true);
     setSetupStatus(null);
 
+    const trimmedLocation = location.trim() || "Nakuru, Kenya";
+    const locationChanged = trimmedLocation.toLowerCase() !== lastSavedLocationRef.current.trim().toLowerCase();
+
     const payload = {
-      location: location.trim() || "Nakuru, Kenya",
-      lat: Number.isFinite(lat) ? lat : null,
-      lon: Number.isFinite(lon) ? lon : null,
+      location: trimmedLocation,
+      lat: !locationChanged && Number.isFinite(lat) ? lat : null,
+      lon: !locationChanged && Number.isFinite(lon) ? lon : null,
       currency,
       language,
       farm_type: farmType,
@@ -483,6 +709,7 @@ function App() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const saved: FarmStartupConfig = await res.json();
       setLocation(saved.location);
+      lastSavedLocationRef.current = saved.location;
       setLat(saved.lat);
       setLon(saved.lon);
       setCurrency(saved.currency);
@@ -675,7 +902,8 @@ function App() {
     textQuery: string,
     attachedB64: string | null,
     attachedName: string | null,
-    attachedStats: ImageTelemetry | null
+    attachedStats: ImageTelemetry | null,
+    overridePrevQuery?: string | null
   ) {
     const q = textQuery.trim();
     if (!q && !attachedB64) {
@@ -683,6 +911,7 @@ function App() {
       return;
     }
     const displayText = q || (isSw ? "Tambua picha hii ya zao" : "Identify this uploaded plant/crop photo");
+    const prevQueryToSend = overridePrevQuery !== undefined ? overridePrevQuery : replyContextQuery;
 
     setChatHistory((prev) => [
       ...prev,
@@ -695,6 +924,7 @@ function App() {
       },
     ]);
     setQuery("");
+    setReplyContextQuery(null);
     clearPendingImage();
     setLoading(true);
     setErrorMsg(null);
@@ -710,6 +940,7 @@ function App() {
           lat,
           lon,
           currency,
+          previous_query: prevQueryToSend || null,
           image_base64: attachedB64,
           image_filename: attachedName,
           image_stats: attachedStats,
@@ -729,6 +960,9 @@ function App() {
           response: data,
         },
       ]);
+      if (data.needs_clarification) {
+        setReplyContextQuery(q);
+      }
       if (data.routing.selected_agent === "inventory_agent") {
         loadStorage();
       }
@@ -820,12 +1054,31 @@ function App() {
           >
             <SidebarIcon />
           </button>
-          <div>
-            <h1>Shamba Hai — Farmer Intelligent AI (EN / SW)</h1>
-            <p>
-              {location} ({lat.toFixed(4)}, {lon.toFixed(4)}) &bull; {farmType} &bull; {currency}
-            </p>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <LeafIcon />
+            <h1>Shamba Hai</h1>
           </div>
+        </div>
+        <div className="header-right">
+          <button
+            type="button"
+            className="lang-toggle-btn"
+            onClick={() => void toggleLanguage()}
+            aria-label={isSw ? "Badili lugha kwenda Kiingereza" : "Switch language to Kiswahili"}
+            title={isSw ? "Badili lugha (EN / SW)" : "Toggle language (EN / SW)"}
+          >
+            <GlobeIcon />
+            <span>{language === "sw" ? "SW" : "EN"}</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            aria-label={theme === "dark" ? (isSw ? "Washa mwanga" : "Switch to light mode") : isSw ? "Washa giza" : "Switch to dark mode"}
+            title={theme === "dark" ? (isSw ? "Light mode" : "Switch to light mode") : isSw ? "Dark mode" : "Switch to dark mode"}
+          >
+            {theme === "dark" ? <SunIcon /> : <MoonIcon />}
+          </button>
         </div>
       </header>
 
@@ -852,7 +1105,6 @@ function App() {
         id="shamba-left-sidebar"
         className={`shamba-sidebar ${sidebarOpen ? "open" : ""}`}
         aria-label={isSw ? "Menyu ya pembeni" : "Sidebar"}
-        aria-hidden={!sidebarOpen}
       >
         <div className="sidebar-top-bar">
           <strong>{isSw ? "Menyu ya Shamba Hai" : "Shamba Hai Menu"}</strong>
@@ -866,31 +1118,54 @@ function App() {
           </button>
         </div>
 
-        <div className="sidebar-tabs" role="tablist" aria-label={isSw ? "Sehemu za pembeni" : "Sidebar sections"}>
+        <div className="sidebar-tabs" role="navigation" aria-label={isSw ? "Sehemu za pembeni" : "Sidebar navigation"}>
           <button
             type="button"
-            role="tab"
-            id="tab-settings"
-            aria-selected={sidebarTab === "settings"}
-            aria-controls="panel-settings"
-            className={`sidebar-tab ${sidebarTab === "settings" ? "active" : ""}`}
-            onClick={() => setSidebarTab("settings")}
+            id="tab-history"
+            title={isSw ? `Historia (${chatSessions.length})` : `History (${chatSessions.length})`}
+            aria-current={activePage === "chat" && sidebarTab === "history" ? "page" : undefined}
+            className={`sidebar-tab ${activePage === "chat" && sidebarTab === "history" ? "active" : ""}`}
+            onClick={() => {
+              setSidebarTab("history");
+              setActivePage("chat");
+              setSidebarOpen(true);
+            }}
           >
-            {isSw ? "1. Mipangilio" : "1. Settings"}
+            <HistoryIcon />
+            <span className="sidebar-tab-label">{isSw ? `Historia (${chatSessions.length})` : `History (${chatSessions.length})`}</span>
           </button>
           <button
             type="button"
-            role="tab"
             id="tab-inventory"
-            aria-selected={sidebarTab === "inventory"}
-            aria-controls="panel-inventory"
-            className={`sidebar-tab ${sidebarTab === "inventory" ? "active" : ""}`}
-            onClick={() => setSidebarTab("inventory")}
+            title={isSw ? "Akiba ya Shamba" : "Farm Inventory"}
+            aria-current={activePage === "inventory" ? "page" : undefined}
+            className={`sidebar-tab ${activePage === "inventory" ? "active" : ""}`}
+            onClick={() => {
+              setActivePage("inventory");
+              setSidebarOpen(false);
+              void loadStorage();
+            }}
           >
-            {isSw ? "2. Akiba ya Shamba" : "2. Farm Inventory"}
+            <InventoryIcon />
+            <span className="sidebar-tab-label">{isSw ? "Akiba ya Shamba" : "Farm Inventory"}</span>
+          </button>
+          <button
+            type="button"
+            id="tab-settings"
+            title={isSw ? "Mipangilio" : "Settings"}
+            aria-current={sidebarTab === "settings" ? "page" : undefined}
+            className={`sidebar-tab ${sidebarTab === "settings" ? "active" : ""}`}
+            onClick={() => {
+              setSidebarTab("settings");
+              setSidebarOpen(true);
+            }}
+          >
+            <SettingsIcon />
+            <span className="sidebar-tab-label">{isSw ? "Mipangilio" : "Settings"}</span>
           </button>
         </div>
 
+        <div className="sidebar-panel-body">
         {sidebarTab === "settings" ? (
           <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
             <div className="sidebar-section-title">
@@ -1027,53 +1302,140 @@ function App() {
             </form>
           </div>
         ) : (
-          <div id="panel-inventory" role="tabpanel" aria-labelledby="tab-inventory">
+          <div id="panel-history" role="tabpanel" aria-labelledby="tab-history">
             <div className="sidebar-section-title">
-              <span>{isSw ? "Akiba & Maghala ya Shamba" : "Farm Inventory & Storage"}</span>
-              <button type="button" className="shamba-btn chip" onClick={loadStorage}>
-                {isSw ? "Onyesha Upya" : "Refresh"}
+              <span>{isSw ? "Historia ya Mazungumzo" : "Chat History"}</span>
+              <button
+                type="button"
+                className="shamba-btn primary chip"
+                onClick={() => {
+                  startNewChat();
+                  setSidebarOpen(false);
+                }}
+              >
+                {isSw ? "+ Mpya" : "+ New Chat"}
               </button>
             </div>
 
-            {summary && (
-              <div className="muted-meta" style={{ marginBottom: 10, marginTop: 0 }}>
-                {isSw ? "Matumizi:" : "Used:"}{" "}
-                <strong>
-                  {summary.total_used_kg} / {summary.total_capacity_kg} kg ({summary.overall_utilization_pct}%)
-                </strong>{" "}
-                &bull; <strong>KES {summary.estimated_stock_value_kes.toLocaleString()}</strong>
+            {chatSessions.length === 0 ? (
+              <p className="muted-meta">
+                {isSw
+                  ? "Hakuna mazungumzo yaliyohifadhiwa bado. Uliza swali kuanza!"
+                  : "No saved conversations yet. Ask a question to start!"}
+              </p>
+            ) : (
+              <div className="history-list" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {chatSessions.map((sess) => (
+                  <div
+                    key={sess.id}
+                    className={`facility-card ${sess.id === activeSessionId ? "active-history" : ""}`}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      borderColor: sess.id === activeSessionId ? "#2e7d32" : undefined,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => loadChatSession(sess)}
+                      style={{
+                        flex: 1,
+                        textAlign: "left",
+                        background: "transparent",
+                        border: "none",
+                        color: "inherit",
+                        cursor: "pointer",
+                        padding: 0,
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, fontSize: "0.85rem" }}>{sess.title}</div>
+                      <div className="muted-meta" style={{ marginTop: 2 }}>
+                        {new Date(sess.updatedAt).toLocaleString()} &bull; {sess.turns.length}{" "}
+                        {isSw ? "ujumbe" : "msgs"}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      className="shamba-btn chip"
+                      aria-label={isSw ? "Futa mazungumzo" : "Delete chat"}
+                      onClick={() => deleteChatSession(sess.id)}
+                    >
+                      &times;
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
+          </div>
+        )}
+        </div>
+      </aside>
 
-            {facilities.map((f) => (
-              <div key={f.id} className="facility-card">
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.83rem" }}>
-                  <strong>{f.name}</strong>
-                  <span>
-                    {f.used_kg}/{f.capacity_kg} kg ({f.utilization_pct}%)
-                  </span>
-                </div>
-                <div
-                  className="progress-track"
-                  role="progressbar"
-                  aria-label={`${f.name} utilization`}
-                  aria-valuenow={f.utilization_pct}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <div className="progress-fill" style={{ width: `${Math.min(f.utilization_pct, 100)}%` }} />
-                </div>
-                <div className="muted-meta" style={{ marginTop: 0 }}>
-                  {f.facility_type} &bull; {f.current_temp_c}°C ({isSw ? "lengo" : "target"} {f.target_temp_c}°C) &bull;{" "}
-                  {f.current_humidity_pct}% RH
-                </div>
+      <div className="shamba-workspace">
+        {activePage === "inventory" ? (
+          <main id="main-content" className="inventory-page" aria-label={isSw ? "Akiba ya Shamba" : "Farm Inventory"}>
+            <div className="inventory-page-header">
+              <div>
+                <h2 style={{ margin: 0 }}>{isSw ? "Akiba & Maghala ya Shamba" : "Farm Inventory & Storage"}</h2>
+                {summary && (
+                  <div className="muted-meta" style={{ marginTop: 4 }}>
+                    {isSw ? "Matumizi:" : "Used:"}{" "}
+                    <strong>
+                      {summary.total_used_kg} / {summary.total_capacity_kg} kg ({summary.overall_utilization_pct}%)
+                    </strong>{" "}
+                    &bull; <strong>KES {summary.estimated_stock_value_kes.toLocaleString()}</strong>
+                  </div>
+                )}
               </div>
-            ))}
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" className="shamba-btn chip" onClick={() => void loadStorage()}>
+                  {isSw ? "Onyesha Upya" : "Refresh"}
+                </button>
+                <button
+                  type="button"
+                  className="shamba-btn primary chip"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                  onClick={() => setActivePage("chat")}
+                >
+                  <ChatIcon />
+                  <span>{isSw ? "Rudi Kwenye Mazungumzo" : "Back to AI Chat"}</span>
+                </button>
+              </div>
+            </div>
 
-            <h3 style={{ fontSize: "0.92rem", margin: "12px 0 6px" }}>
+            <div className="inventory-page-grid">
+              {facilities.map((f) => (
+                <div key={f.id} className="facility-card">
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.88rem" }}>
+                    <strong>{f.name}</strong>
+                    <span>
+                      {f.used_kg}/{f.capacity_kg} kg ({f.utilization_pct}%)
+                    </span>
+                  </div>
+                  <div
+                    className="progress-track"
+                    role="progressbar"
+                    aria-label={`${f.name} utilization`}
+                    aria-valuenow={f.utilization_pct}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <div className="progress-fill" style={{ width: `${Math.min(f.utilization_pct, 100)}%` }} />
+                  </div>
+                  <div className="muted-meta" style={{ marginTop: 4 }}>
+                    {f.facility_type} &bull; {f.current_temp_c}°C ({isSw ? "lengo" : "target"} {f.target_temp_c}°C) &bull;{" "}
+                    {f.current_humidity_pct}% RH
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <h3 style={{ fontSize: "1rem", margin: "16px 0 8px" }}>
               {isSw ? "Akiba Iliyopo (FEFO)" : "Stored Crop Batches (FEFO)"}
             </h3>
-            <div style={{ overflowX: "auto" }}>
+            <div style={{ overflowX: "auto", marginBottom: 20 }}>
               <table className="inv-table">
                 <thead>
                   <tr>
@@ -1103,81 +1465,80 @@ function App() {
               </table>
             </div>
 
-            <h3 style={{ fontSize: "0.92rem", margin: "14px 0 6px" }}>
-              {isSw ? "Ongeza Akiba Mpya" : "Add Harvest Batch"}
-            </h3>
-            <form onSubmit={handleAddStock}>
-              <div className="two-col">
-                <div className="field-group">
-                  <label htmlFor="add-crop">{isSw ? "Zao" : "Crop"}</label>
-                  <input
-                    id="add-crop"
-                    className="shamba-input"
-                    value={addCrop}
-                    onChange={(e) => setAddCrop(e.target.value)}
-                    placeholder="e.g. maize"
-                  />
+            <div className="facility-card">
+              <h3 style={{ fontSize: "1rem", margin: "0 0 10px" }}>
+                {isSw ? "Ongeza Akiba Mpya" : "Add Harvest Batch"}
+              </h3>
+              <form onSubmit={handleAddStock}>
+                <div className="two-col">
+                  <div className="field-group">
+                    <label htmlFor="add-crop">{isSw ? "Zao" : "Crop"}</label>
+                    <input
+                      id="add-crop"
+                      className="shamba-input"
+                      value={addCrop}
+                      onChange={(e) => setAddCrop(e.target.value)}
+                      placeholder="e.g. maize"
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label htmlFor="add-qty">{isSw ? "Kiasi (kg)" : "Quantity (kg)"}</label>
+                    <input
+                      id="add-qty"
+                      className="shamba-input"
+                      type="number"
+                      min="0.1"
+                      step="0.1"
+                      value={addQty}
+                      onChange={(e) => setAddQty(e.target.value)}
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label htmlFor="add-moisture">{isSw ? "Unyevu (%)" : "Moisture (%)"}</label>
+                    <input
+                      id="add-moisture"
+                      className="shamba-input"
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.1"
+                      value={addMoisture}
+                      onChange={(e) => setAddMoisture(e.target.value)}
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label htmlFor="add-facility">{isSw ? "Ghala" : "Facility"}</label>
+                    <select
+                      id="add-facility"
+                      className="shamba-select"
+                      value={addFacilityId}
+                      onChange={(e) => setAddFacilityId(e.target.value)}
+                    >
+                      {facilities.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div className="field-group">
-                  <label htmlFor="add-qty">{isSw ? "Kiasi (kg)" : "Quantity (kg)"}</label>
-                  <input
-                    id="add-qty"
-                    className="shamba-input"
-                    type="number"
-                    min="0.1"
-                    step="0.1"
-                    value={addQty}
-                    onChange={(e) => setAddQty(e.target.value)}
-                  />
-                </div>
-                <div className="field-group">
-                  <label htmlFor="add-moisture">{isSw ? "Unyevu (%)" : "Moisture (%)"}</label>
-                  <input
-                    id="add-moisture"
-                    className="shamba-input"
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="0.1"
-                    value={addMoisture}
-                    onChange={(e) => setAddMoisture(e.target.value)}
-                  />
-                </div>
-                <div className="field-group">
-                  <label htmlFor="add-facility">{isSw ? "Ghala" : "Facility"}</label>
-                  <select
-                    id="add-facility"
-                    className="shamba-select"
-                    value={addFacilityId}
-                    onChange={(e) => setAddFacilityId(e.target.value)}
-                  >
-                    {facilities.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <button type="submit" className="shamba-btn primary" style={{ width: "100%" }}>
-                {isSw ? "Hifadhi Mavuno" : "Store Harvest Batch"}
-              </button>
-            </form>
+                <button type="submit" className="shamba-btn primary" style={{ width: "100%" }}>
+                  {isSw ? "Hifadhi Mavuno" : "Store Harvest Batch"}
+                </button>
+              </form>
 
-            {stockMsg && (
-              <div
-                className={stockMsg.type === "err" ? "alert-banner" : "success-banner"}
-                role={stockMsg.type === "err" ? "alert" : "status"}
-                style={{ marginTop: 8 }}
-              >
-                <span>{stockMsg.text}</span>
-              </div>
-            )}
-          </div>
-        )}
-      </aside>
-
-      <div className="shamba-workspace">
+              {stockMsg && (
+                <div
+                  className={stockMsg.type === "err" ? "alert-banner" : "success-banner"}
+                  role={stockMsg.type === "err" ? "alert" : "status"}
+                  style={{ marginTop: 8 }}
+                >
+                  <span>{stockMsg.text}</span>
+                </div>
+              )}
+            </div>
+          </main>
+        ) : (
         <main id="main-content" className="shamba-main" aria-label={isSw ? "Mazungumzo ya Shamba Hai" : "Shamba Hai AI Chat"}>
           <div className="chat-feed" aria-live="polite" aria-label={isSw ? "Mazungumzo ya AI" : "AI conversation"}>
             {chatHistory.length === 0 && (
@@ -1223,6 +1584,39 @@ function App() {
                           <li key={i}>{rec}</li>
                         ))}
                       </ul>
+                    </div>
+                  )}
+
+                  {turn.response?.follow_up_questions && turn.response.follow_up_questions.length > 0 && (
+                    <div className="recs-box" style={{ marginTop: 8 }}>
+                      <strong>
+                        {turn.response.needs_clarification
+                          ? turn.response.language === "sw"
+                            ? "Ili nikusaidie vizuri zaidi, tafadhali fafanua:"
+                            : "To give you a better solution, please clarify:"
+                          : turn.response.language === "sw"
+                            ? "Maswali ya kufuatilia:"
+                            : "Follow-up questions:"}
+                      </strong>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                        {turn.response.follow_up_questions.map((fq, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            className="shamba-btn chip"
+                            onClick={() => {
+                              if (turn.response?.needs_clarification) {
+                                setReplyContextQuery(turn.response.query);
+                                composerRef.current?.focus();
+                              } else {
+                                void askAIWithAttachment(fq, null, null, null, turn.response?.query || null);
+                              }
+                            }}
+                          >
+                            {fq}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
 
@@ -1351,55 +1745,101 @@ function App() {
               <label htmlFor="farmer-query-input" className="sr-only">
                 {isSw ? "Swali la mkulima" : "Farmer question"}
               </label>
-              <textarea
-                id="farmer-query-input"
-                rows={2}
-                className="ask-textarea"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void askAI();
-                  }
-                }}
-                placeholder={
-                  isSw
-                    ? "Andika swali lako hapa (Kiswahili au Kiingereza), au pakia picha..."
-                    : "Message Shamba Hai in English or Kiswahili, or upload a plant photo..."
-                }
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="sr-only"
+                onChange={handleImageSelect}
               />
+              <div className="composer-input-row">
+                <div className="image-menu-wrap" ref={imageMenuRef}>
+                  <button
+                    type="button"
+                    className="shamba-btn primary composer-icon-btn"
+                    aria-haspopup="menu"
+                    aria-expanded={imageMenuOpen}
+                    aria-label={isSw ? "Chagua picha au kamera" : "Add image via camera or upload"}
+                    title={isSw ? "Picha (Kamera / Pakia)" : "Add Image (Camera / Upload)"}
+                    onClick={() => setImageMenuOpen((o) => !o)}
+                  >
+                    <ImageGalleryIcon />
+                  </button>
+                  {imageMenuOpen && (
+                    <div className="image-menu-popover" role="menu">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="image-menu-item"
+                        onClick={() => {
+                          setImageMenuOpen(false);
+                          if (cameraActive) {
+                            stopCameraScan();
+                          } else {
+                            void startCameraScan();
+                          }
+                        }}
+                      >
+                        <LiveScanIcon />
+                        <span>
+                          {cameraActive
+                            ? isSw
+                              ? "Zima Kamera"
+                              : "Stop Camera"
+                            : isSw
+                              ? "Kamera (Skana Hai)"
+                              : "Camera"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="image-menu-item"
+                        onClick={() => {
+                          setImageMenuOpen(false);
+                          fileInputRef.current?.click();
+                        }}
+                      >
+                        <UploadPhotoIcon />
+                        <span>{isSw ? "Pakia Picha" : "Upload"}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <textarea
+                  ref={composerRef}
+                  id="farmer-query-input"
+                  rows={3}
+                  className="ask-textarea"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void askAI();
+                    }
+                  }}
+                  placeholder={
+                    isSw
+                      ? "Andika swali lako hapa (Kiswahili au Kiingereza)..."
+                      : "Message Shamba Hai in English or Kiswahili..."
+                  }
+                />
+
+                <button type="submit" className="shamba-btn primary composer-send-btn" disabled={loading}>
+                  {loading ? (isSw ? "Inatuma..." : "Thinking...") : isSw ? "Tuma" : "Send"}
+                </button>
+              </div>
               <div className="composer-actions">
                 <span className="composer-hint">
                   {isSw ? "Bonyeza Enter kutuma • Shift+Enter mstari mpya" : "Enter to send • Shift+Enter for new line"}
                 </span>
-                <div className="composer-btns">
-                  <button
-                    type="button"
-                    className="upload-icon-label"
-                    aria-label={isSw ? "Skana moja kwa moja kwa kamera" : "Real-time camera scan"}
-                    onClick={() => (cameraActive ? stopCameraScan() : void startCameraScan())}
-                  >
-                    <LiveScanIcon />
-                    <span>{cameraActive ? (isSw ? "Zima" : "Stop") : isSw ? "Skana Hai" : "Live Scan"}</span>
-                  </button>
-                  <label
-                    className="upload-icon-label"
-                    aria-label={isSw ? "Pakia Picha" : "Upload Photo"}
-                    title={isSw ? "Pakia picha ya jani au zao" : "Upload leaf or crop photo"}
-                  >
-                    <UploadPhotoIcon />
-                    <span>{isSw ? "Picha" : "Photo"}</span>
-                    <input type="file" accept="image/*" className="sr-only" onChange={handleImageSelect} />
-                  </label>
-                  <button type="submit" className="shamba-btn primary" disabled={loading}>
-                    {loading ? (isSw ? "Inatuma..." : "Thinking...") : isSw ? "Tuma" : "Send"}
-                  </button>
-                </div>
               </div>
             </form>
           </div>
         </main>
+        )}
       </div>
 
       <footer className="dashboard-footer">
