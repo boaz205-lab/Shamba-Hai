@@ -83,6 +83,9 @@ Shamba-Hai/
 │       ├── App.tsx             # Main dashboard and chat interface
 │       ├── components/         # Supporting UI components
 │       └── sw.ts               # Service worker source
+├── scripts/
+│   ├── start.sh                # Linux/macOS wrapper to start backend & frontend
+│   └── start.ps1               # Windows PowerShell wrapper to start backend & frontend
 └── docs/                       # Project diagrams and additional material
 ```
 
@@ -97,7 +100,23 @@ Install the following before setup:
 
 The ONNX plant models can be stored locally under `backend/data/models/`. Once downloaded, the image workflow does not need to download the disease model on every request.
 
-## Setup
+## Quick Start
+
+From the repository root, run the launcher script for your OS. It automatically checks for `npm`, creates `backend/.venv` and installs `backend/requirements.txt` if missing, creates `backend/.env` from `backend/.env.example` if missing, installs `frontend/node_modules` if missing, and starts both the FastAPI backend (`http://127.0.0.1:8000`) and Vite frontend:
+
+Linux / macOS:
+
+```bash
+./scripts/start.sh
+```
+
+Windows PowerShell:
+
+```powershell
+.\scripts\start.ps1
+```
+
+## Manual Setup
 
 ### 1. Clone the repository
 
@@ -138,7 +157,7 @@ copy .env.example .env
 
 Edit `backend/.env` as needed. The application also provides defaults, so an API key is not required for the core workflow.
 
-### 3. Start the backend
+### 3. Start the backend manually
 
 Interactive startup prompt:
 
