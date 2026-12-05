@@ -6,6 +6,7 @@ from typing import Optional
 from app.agents.advisory_agent import AdvisoryAgent
 from app.agents.base import BaseAgent
 from app.agents.crop_intel_agent import CropIntelAgent
+from app.agents.dairy_poultry_agent import DairyPoultryAgent
 from app.agents.image_id_agent import ImageIdentificationAgent
 from app.agents.inventory_agent import InventoryAgent
 from app.agents.market_intel_agent import MarketIntelAgent
@@ -13,11 +14,12 @@ from app.agents.pest_disease_agent import PestDiseaseAgent
 from app.agents.soil_irrigation_agent import SoilIrrigationAgent
 from app.agents.weather_climate_agent import WeatherClimateAgent
 from app.config import get_runtime_config
-from app.language import detect_language, extract_crop, extract_location, tokenize
+from app.language import detect_language, extract_crop, extract_crops, extract_location, tokenize
 from app.models import (
     AgentContext,
     AgentResult,
     FarmerQuery,
+    LanguageCode,
     OrchestratorResponse,
     RoutingDecision,
 )
@@ -25,6 +27,7 @@ from app.services.free_apis import FreeAgriAPIs
 from app.services.llm_enhancer import optionally_enhance_answer
 from app.services.open_vision import OpenSourcePlantVision
 from app.storage.db import InventoryStorageDB
+from app.symptoms import recognize_symptoms
 
 
 @dataclass(frozen=True)
@@ -162,11 +165,36 @@ KEYWORD_ROUTING_TABLE: dict[str, AgentKeywordProfile] = {
             "mbegu bora": 4.6, "zao gani": 4.4, "linastawi": 4.2,
         },
     ),
+    "dairy_poultry_agent": AgentKeywordProfile(
+        keywords={
+            # EN
+            "dairy": 4.2, "cow": 4.0, "cows": 4.0, "cattle": 4.0, "milk": 3.8,
+            "milking": 3.8, "calf": 3.8, "calves": 3.8, "heifer": 3.8, "udder": 4.0,
+            "mastitis": 4.4, "poultry": 4.4, "chicken": 4.2, "chickens": 4.2, "hen": 4.0,
+            "hens": 4.0, "broiler": 4.2, "broilers": 4.2, "layer": 4.0, "layers": 4.0,
+            "chick": 4.0, "chicks": 4.0, "egg": 3.6, "eggs": 3.6, "kienyeji": 4.0,
+            "coop": 3.8, "brooder": 4.0, "livestock": 3.8, "rearing": 3.6,
+            "newcastle": 4.4, "coccidiosis": 4.4, "coryza": 4.2, "fmd": 4.2,
+            "ecf": 4.2, "ticks": 3.6, "silage": 3.6, "napier": 3.5, "fodder": 3.5,
+            # SW
+            "ng'ombe": 4.2, "ngombe": 4.2, "maziwa": 4.0, "ndama": 4.0, "kiwele": 4.2,
+            "kukamua": 3.8, "kuku": 4.4, "mayai": 3.8, "vifaranga": 4.2, "mtetea": 4.0,
+            "jogoo": 3.8, "mifugo": 4.0, "ufugaji": 3.8, "mdondo": 4.4, "kideri": 4.4,
+            "kupe": 3.6, "malisho": 3.6,
+        },
+        phrases={
+            "dairy cow": 5.0, "dairy cattle": 5.0, "poultry farming": 5.0,
+            "chicken coop": 4.6, "swollen udder": 5.0, "clots in milk": 5.0,
+            "bloody diarrhea": 4.8, "twisted neck": 4.8, "drop in egg": 4.8,
+            "ng'ombe wa maziwa": 5.0, "ufugaji wa kuku": 5.0, "kuhara damu": 4.8,
+            "kiwele kimevimba": 5.0, "banda la kuku": 4.8,
+        },
+    ),
 }
 
 
 class FarmerOrchestrator:
-    """Keyword-driven bilingual (EN/SW) orchestrator dispatching across 8 specialized agents."""
+    """Keyword-driven bilingual (EN/SW) orchestrator dispatching across 9 specialized agents."""
 
     def __init__(
         self,
@@ -186,6 +214,7 @@ class FarmerOrchestrator:
             "pest_disease_agent": PestDiseaseAgent(self.apis),
             "soil_irrigation_agent": SoilIrrigationAgent(self.apis),
             "image_id_agent": ImageIdentificationAgent(self.apis, vision=vision),
+            "dairy_poultry_agent": DairyPoultryAgent(self.apis),
         }
 
     def list_agents(self) -> list[dict[str, str]]:
@@ -225,6 +254,19 @@ class FarmerOrchestrator:
                     scores[agent_name] += weight
                     matched_by_agent[agent_name].append(kw)
 
+        # Symptom dictionary boost for crop & livestock triage
+        crop_syms = recognize_symptoms(effective_query, domain="crop")
+        if crop_syms:
+            scores["pest_disease_agent"] += min(6.0, 2.5 * len(crop_syms[0]["matched_symptoms"]))
+            for s in crop_syms[0]["matched_symptoms"]:
+                matched_by_agent["pest_disease_agent"].append(s)
+
+        livestock_syms = recognize_symptoms(effective_query, domain="livestock")
+        if livestock_syms:
+            scores["dairy_poultry_agent"] += min(7.0, 3.0 * len(livestock_syms[0]["matched_symptoms"]))
+            for s in livestock_syms[0]["matched_symptoms"]:
+                matched_by_agent["dairy_poultry_agent"].append(s)
+
         # Uploaded image strongly boosts image_id_agent
         if farmer_query.image_base64:
             scores["image_id_agent"] += 10.0
@@ -233,9 +275,13 @@ class FarmerOrchestrator:
         ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
         top_agent, top_score = ranked[0]
 
+        extracted_crops = extract_crops(effective_query)
+        file_crop = extract_crop(farmer_query.image_filename or "")
+        if file_crop and file_crop not in extracted_crops:
+            extracted_crops.append(file_crop)
+
         if top_score == 0.0:
-            crop = extract_crop(effective_query)
-            top_agent = "crop_intel_agent" if crop else "advisory_agent"
+            top_agent = "crop_intel_agent" if extracted_crops else "advisory_agent"
             confidence = 0.35
         else:
             total_positive = sum(s for _, s in ranked if s > 0)
@@ -243,12 +289,13 @@ class FarmerOrchestrator:
 
         secondary: list[str] = []
         for name, sc in ranked[1:]:
+            if len(secondary) >= 2:
+                break
             if farmer_query.image_base64 and name in ("pest_disease_agent", "crop_intel_agent") and sc >= 3.0:
                 secondary.append(name)
-                break
-            if sc >= 3.0 and top_score > 0 and (sc / top_score) >= 0.55:
+                continue
+            if sc >= 3.0 and top_score > 0 and (sc / top_score) >= 0.45:
                 secondary.append(name)
-                break
 
         return RoutingDecision(
             selected_agent=top_agent,
@@ -257,13 +304,116 @@ class FarmerOrchestrator:
             matched_keywords=list(dict.fromkeys(matched_by_agent[top_agent])),
             scores={k: round(v, 2) for k, v in scores.items() if v > 0},
             detected_language=lang,
-            extracted_crop=extract_crop(effective_query) or extract_crop(farmer_query.image_filename or ""),
+            extracted_crop=extracted_crops[0] if extracted_crops else None,
+            extracted_crops=extracted_crops,
             extracted_location=farmer_query.location or extract_location(effective_query),
         )
 
+    def _assess_clarity_and_followups(
+        self,
+        query: str,
+        decision: RoutingDecision,
+        ctx: AgentContext,
+        primary_result: AgentResult,
+    ) -> tuple[float, bool, list[str]]:
+        """Evaluate query clarity and generate targeted follow-up questions."""
+        if ctx.image_base64:
+            return 0.9, False, []
+
+        tokens = tokenize(query)
+        lang: LanguageCode = ctx.language
+        agent = decision.selected_agent
+        score = 0.85
+        followups: list[str] = []
+
+        if len(tokens) <= 3:
+            score -= 0.35
+        elif len(tokens) <= 5:
+            score -= 0.15
+
+        if decision.confidence < 0.5:
+            score -= 0.25
+
+        if agent in ("advisory_agent", "crop_intel_agent") and not decision.extracted_crops:
+            score -= 0.3
+            followups.append(
+                "Ni zao gani hasa unalolima au unataka kupanda (mf. mahindi, maharage, nyanya, mihogo)?"
+                if lang == "sw"
+                else "Which specific crop(s) are you planning to plant (e.g., maize, beans, tomatoes, cassava)?"
+            )
+            followups.append(
+                "Je, shamba lako lina ukubwa gani na linategemea mvua au umwagiliaji?"
+                if lang == "sw"
+                else "What is your farm size and is it rain-fed or irrigated?"
+            )
+        elif agent == "pest_disease_agent":
+            matched_syms = primary_result.data.get("matched_symptoms") or []
+            if not decision.extracted_crops:
+                score -= 0.2
+                followups.append(
+                    "Ni zao gani limeathirika na tatizo hili?"
+                    if lang == "sw"
+                    else "Which crop is showing these symptoms?"
+                )
+            if not matched_syms:
+                score -= 0.25
+                followups.append(
+                    "Unaona dalili zipi hasa (madoa meusi, majani kujikunja, matundu, au kunyauka) na zimekuwepo kwa siku ngapi?"
+                    if lang == "sw"
+                    else "What exact symptoms do you see (spots, curling, holes, or wilting) and how long have they been present?"
+                )
+        elif agent == "dairy_poultry_agent":
+            species = primary_result.data.get("species") or []
+            sym_matches = primary_result.data.get("symptom_matches") or []
+            if len(species) > 1:
+                score -= 0.25
+                followups.append(
+                    "Je, unahitaji ushauri kuhusu ng'ombe wa maziwa au kuku (wa mayai, nyama, au kienyeji)?"
+                    if lang == "sw"
+                    else "Are you asking about dairy cattle or poultry (layers, broilers, or kienyeji)?"
+                )
+            if not sym_matches and any(w in query.lower() for w in ("sick", "disease", "umwa", "ugonjwa", "dying", "kufa")):
+                score -= 0.25
+                followups.append(
+                    "Eleza dalili unazoona (homa, kuhara, kiwele kuvimba, kukohoa, au kupungua kwa maziwa/mayai)."
+                    if lang == "sw"
+                    else "What specific symptoms are visible (fever, diarrhea, swollen udder, coughing, or drop in milk/eggs)?"
+                )
+        elif agent == "market_intel_agent" and not decision.extracted_crops:
+            score -= 0.25
+            followups.append(
+                "Unataka kujua bei ya soko la zao gani na katika mji upi?"
+                if lang == "sw"
+                else "Which crop's market price would you like to check, and in which town?"
+            )
+        elif agent == "soil_irrigation_agent" and not decision.extracted_crops:
+            score -= 0.2
+            followups.append(
+                "Ni zao gani unapanda na aina ya udongo wako ni upi (mfinyanzi, tifutifu, au mchanga)?"
+                if lang == "sw"
+                else "Which crop are you growing and what is your soil type (clay, loam, or sandy)?"
+            )
+
+        # Helpful refinement follow-up when query is clear enough but can be personalized further
+        if not followups and agent in ("advisory_agent", "crop_intel_agent") and len(decision.extracted_crops) >= 1:
+            followups.append(
+                "Je, ungependa ratiba ya mbolea na udhibiti wa wadudu kwa mazao haya?"
+                if lang == "sw"
+                else "Would you like a pest-control and fertilizer top-dressing schedule for these crops?"
+            )
+
+        clarity_score = round(max(0.1, min(1.0, score)), 2)
+        needs_clarification = clarity_score < 0.65
+        return clarity_score, needs_clarification, followups[:3]
+
     def handle_query(self, farmer_query: FarmerQuery) -> OrchestratorResponse:
         runtime_cfg = get_runtime_config()
-        effective_query = farmer_query.query.strip() or (
+        raw_query = farmer_query.query.strip()
+        if farmer_query.previous_query and raw_query:
+            combined_input = f"{farmer_query.previous_query.strip()} — {raw_query}"
+        else:
+            combined_input = raw_query
+        effective_query = combined_input or (
             "Identify uploaded plant image" if farmer_query.image_base64 else ""
         )
         normalized = farmer_query.model_copy(update={"query": effective_query})
@@ -289,6 +439,7 @@ class FarmerOrchestrator:
             lon=lon,
             currency=(normalized.currency or str(runtime_cfg["currency"])).upper(),
             crop=decision.extracted_crop,
+            crops=decision.extracted_crops,
             matched_keywords=decision.matched_keywords,
             image_base64=normalized.image_base64,
             image_filename=normalized.image_filename,
@@ -330,12 +481,19 @@ class FarmerOrchestrator:
                 agent_name=primary_agent.name,
             )
 
+        clarity_score, needs_clarification, follow_ups = self._assess_clarity_and_followups(
+            effective_query, decision, ctx, primary_result
+        )
+
         return OrchestratorResponse(
-            query=effective_query,
+            query=raw_query or effective_query,
             language=ctx.language,
             routing=decision,
             primary_result=primary_result,
             secondary_results=secondary_results,
             answer=combined_answer,
             llm_enhanced=llm_enhanced,
+            clarity_score=clarity_score,
+            needs_clarification=needs_clarification,
+            follow_up_questions=follow_ups,
         )
