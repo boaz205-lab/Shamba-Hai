@@ -287,7 +287,8 @@ class OpenSourcePlantVision:
             disease_label = top_predictions[0]["label"]
             disease_conf = top_predictions[0]["confidence"]
             is_healthy = "healthy" in disease_label.lower()
-            inferred_crop = self.infer_crop_from_label(disease_label)
+            if disease_conf >= 0.25:
+                inferred_crop = self.infer_crop_from_label(disease_label)
 
         species_predictions: list[dict[str, Any]] = []
         species_crop: Optional[str] = None
@@ -308,18 +309,20 @@ class OpenSourcePlantVision:
                         "confidence": round(float(pc_probs[i]), 4),
                     }
                 )
-            if species_predictions:
+            if species_predictions and species_predictions[0]["confidence"] >= 0.15:
                 species_crop = self.infer_crop_from_scientific(species_predictions[0]["species"])
                 if species_crop:
                     inferred_crop = species_crop
 
+        top_conf = disease_conf or (species_predictions[0]["confidence"] if species_predictions else 0.0)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return {
             "available": True,
             "model": MOBILENET_REPO if has_mobilenet else PLANTCLEF_REPO,
             "species_model": PLANTCLEF_REPO if has_plantclef else None,
             "top_label": disease_label or (species_predictions[0]["species"] if species_predictions else ""),
-            "confidence": disease_conf or (species_predictions[0]["confidence"] if species_predictions else 0.0),
+            "confidence": top_conf,
+            "low_confidence": inferred_crop is None and top_conf < 0.25,
             "is_healthy": is_healthy,
             "inferred_crop": inferred_crop,
             "top_predictions": top_predictions,
