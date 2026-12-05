@@ -3,7 +3,7 @@
   "lat": 40.6542,
   "lon": 122.2123,
   "currency": "KES",
-  "language": "auto",
+  "language": "en",
   "farm_type": "Mixed Crops",
   "custom_prompt_context": "",
   "starter_prompt": "",
