@@ -5,6 +5,7 @@ from typing import Any
 from app.agents.base import BaseAgent
 from app.language import crop_display_name
 from app.models import AgentContext, AgentResult
+from app.symptoms import recognize_symptoms
 
 PEST_DISEASE_KB: list[dict[str, Any]] = [
     {
@@ -74,7 +75,23 @@ class PestDiseaseAgent(BaseAgent):
 
     def handle(self, ctx: AgentContext) -> AgentResult:
         crop = ctx.crop or "maize"
-        issue = self._match_issue(ctx.query, crop)
+        symptom_matches = recognize_symptoms(ctx.query, domain="crop", subject=crop)
+        if symptom_matches:
+            top = symptom_matches[0]
+            issue = {
+                "key": top["key"],
+                "scientific": top["scientific"],
+                "wiki": top["wiki"],
+                "name_en": top["name_en"],
+                "name_sw": top["name_sw"],
+                "ipm_en": top["treatment_en"],
+                "ipm_sw": top["treatment_sw"],
+                "matched_symptoms": top["matched_symptoms"],
+                "confidence": top["confidence"],
+            }
+        else:
+            matched_kb = self._match_issue(ctx.query, crop)
+            issue = {**matched_kb, "matched_symptoms": [], "confidence": 0.55}
         crop_label = crop_display_name(crop, ctx.language)
 
         gbif = self.apis.get_gbif_species(issue["scientific"])
@@ -94,12 +111,19 @@ class PestDiseaseAgent(BaseAgent):
             )
 
         wiki_snippet = (wiki.get("extract") or "")[:200].strip()
+        sym_list = ", ".join(issue.get("matched_symptoms") or [])
+        alt_names = [
+            (m["name_sw"] if ctx.language == "sw" else m["name_en"])
+            for m in symptom_matches[1:3]
+        ]
 
         if ctx.language == "sw":
             answer = (
                 f"**Utambuzi wa Wadudu na Magonjwa ({crop_label}) — {ctx.location}**\n"
                 f"- **Tatizo Linaloshukiwa:** {issue['name_sw']} *(Familia GBIF: {gbif.get('family', 'N/A')})*.\n"
-                f"- **Hatari ya Ukungu Kutokana na Hewa:** {fungal_risk} (Unyevu {rh}%, Mvua 3d: {rain_3d} mm).\n"
+                + (f"- **Dalili Zilizotambuliwa:** {sym_list} (Uhakika ~{int(issue['confidence'] * 100)}%).\n" if sym_list else "")
+                + (f"- **Uwezekano Mwingine:** {', '.join(alt_names)}.\n" if alt_names else "")
+                + f"- **Hatari ya Ukungu Kutokana na Hewa:** {fungal_risk} (Unyevu {rh}%, Mvua 3d: {rain_3d} mm).\n"
                 f"- **Udhibiti wa Hatua kwa Hatua (IPM):** {issue['ipm_sw']}\n"
                 f"- **Usalama:** Vaa vifaa kinga (PPE) unapotumia viuatilifu na zingatia siku za kusubiri kabla ya kuvuna (PHI)."
             )
@@ -113,7 +137,9 @@ class PestDiseaseAgent(BaseAgent):
             answer = (
                 f"**Pest & Disease Triage ({crop_label}) — {ctx.location}**\n"
                 f"- **Probable Issue:** {issue['name_en']} *(GBIF Family: {gbif.get('family', 'N/A')})*.\n"
-                f"- **Weather Disease Pressure:** {fungal_risk} (RH {rh}%, 3-day Rain {rain_3d} mm).\n"
+                + (f"- **Recognized Symptoms:** {sym_list} (~{int(issue['confidence'] * 100)}% symptom match).\n" if sym_list else "")
+                + (f"- **Differential Possibilities:** {', '.join(alt_names)}.\n" if alt_names else "")
+                + f"- **Weather Disease Pressure:** {fungal_risk} (RH {rh}%, 3-day Rain {rain_3d} mm).\n"
                 f"- **Recommended IPM Action:** {issue['ipm_en']}\n"
                 f"- **Safety:** Wear PPE when spraying and strictly observe Pre-Harvest Interval (PHI) on chemical labels."
             )
@@ -131,9 +157,16 @@ class PestDiseaseAgent(BaseAgent):
             summary_points=[
                 f"Probable: {issue['name_sw'] if ctx.language == 'sw' else issue['name_en']}",
                 f"Disease pressure: {fungal_risk}",
-            ],
+            ] + ([f"Matched symptoms: {sym_list}"] if sym_list else []),
             recommendations=recs,
             alerts=alerts,
             apis_used=[gbif["api"], wiki["api"], weather["api"]],
-            data={"issue": issue["key"], "scientific": issue["scientific"], "fungal_risk": fungal_risk, "gbif": gbif},
+            data={
+                "issue": issue["key"],
+                "scientific": issue["scientific"],
+                "fungal_risk": fungal_risk,
+                "matched_symptoms": issue.get("matched_symptoms", []),
+                "symptom_matches": symptom_matches[:3],
+                "gbif": gbif,
+            },
         )
