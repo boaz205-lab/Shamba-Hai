@@ -1,9 +1,9 @@
 {
-  "location": "Farm GPS (40.6542, 122.2123)",
-  "lat": 40.6542,
-  "lon": 122.2123,
+  "location": "Oyugis, Homa Bay County, Kenya",
+  "lat": -0.5097,
+  "lon": 34.7307,
   "currency": "KES",
-  "language": "en",
+  "language": "auto",
   "farm_type": "Mixed Crops",
   "custom_prompt_context": "",
   "starter_prompt": "",
