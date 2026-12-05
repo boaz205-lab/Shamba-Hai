@@ -31,6 +31,7 @@ class FarmerQuery(BaseModel):
     image_base64: Optional[str] = Field(default=None, description="Optional base64 or data-URL encoded crop/leaf image")
     image_filename: Optional[str] = Field(default=None, description="Original uploaded image filename")
     image_stats: Optional[ImageTelemetry] = Field(default=None, description="Optional client-side RGB foliage telemetry")
+    previous_query: Optional[str] = Field(default=None, description="Optional prior user turn for follow-up context")
     use_llm_enhancement: bool = Field(default=True, description="Use optional LLM polish if LLM_API_KEY is configured")
 
 
@@ -42,6 +43,7 @@ class RoutingDecision(BaseModel):
     scores: dict[str, float] = Field(default_factory=dict)
     detected_language: LanguageCode
     extracted_crop: Optional[str] = None
+    extracted_crops: list[str] = Field(default_factory=list)
     extracted_location: Optional[str] = None
 
 
@@ -53,6 +55,7 @@ class AgentContext(BaseModel):
     lon: float
     currency: str
     crop: Optional[str] = None
+    crops: list[str] = Field(default_factory=list)
     matched_keywords: list[str] = Field(default_factory=list)
     image_base64: Optional[str] = None
     image_filename: Optional[str] = None
@@ -78,6 +81,9 @@ class OrchestratorResponse(BaseModel):
     secondary_results: list[AgentResult] = Field(default_factory=list)
     answer: str
     llm_enhanced: bool = False
+    clarity_score: float = 1.0
+    needs_clarification: bool = False
+    follow_up_questions: list[str] = Field(default_factory=list)
 
 
 class StorageFacilityCreate(BaseModel):
