@@ -23,6 +23,8 @@ SW_INDICATORS: set[str] = {
     "onyesha", "orodha", "tani", "lita", "ekari", "hekta", "asidi", "rutuba",
     "kunde", "mbaazi", "ndengu", "choroko", "karanga", "soya", "nduma", "karoti",
     "pilipili", "maembe", "pasheni", "miwa", "mchicha", "picha", "tambua", "pakia",
+    "ngombe", "ng'ombe", "maziwa", "kuku", "mayai", "mifugo", "ufugaji", "banda",
+    "ndama", "kiwele", "vifaranga", "kuhara", "dalili", "homa",
 }
 
 EN_INDICATORS: set[str] = {
@@ -38,6 +40,8 @@ EN_INDICATORS: set[str] = {
     "farm", "farmer", "spoilage", "mold", "aflatoxin", "capacity", "today", "week",
     "image", "photo", "picture", "upload", "identify", "scan", "cowpeas", "cassava",
     "mango", "avocado", "onion", "cabbage", "kale", "carrot", "pepper", "groundnut",
+    "dairy", "cow", "cattle", "milk", "poultry", "chicken", "hen", "broiler",
+    "layer", "eggs", "chick", "livestock", "symptoms", "rearing", "udder",
 }
 
 # Bilingual crop normalization map (input token -> canonical English key)
@@ -162,16 +166,28 @@ def detect_language(text: str, explicit: Optional[LanguageCode] = None) -> Langu
     return "en"
 
 
-def extract_crop(text: str) -> Optional[str]:
+def extract_crops(text: str) -> list[str]:
+    """Extract all unique crops mentioned in the query in order of appearance."""
     lower = text.lower()
+    found: list[str] = []
+    seen: set[str] = set()
+
     for phrase, canonical in CROP_PHRASE_ALIASES.items():
-        if phrase in lower:
-            return canonical
-    tokens = tokenize(text)
-    for t in tokens:
-        if t in CROP_ALIASES:
-            return CROP_ALIASES[t]
-    return None
+        if re.search(rf"\b{re.escape(phrase)}\b", lower) and canonical not in seen:
+            found.append(canonical)
+            seen.add(canonical)
+
+    for t in tokenize(text):
+        canonical = CROP_ALIASES.get(t)
+        if canonical and canonical not in seen:
+            found.append(canonical)
+            seen.add(canonical)
+    return found
+
+
+def extract_crop(text: str) -> Optional[str]:
+    crops = extract_crops(text)
+    return crops[0] if crops else None
 
 
 def extract_location(text: str) -> Optional[str]:
