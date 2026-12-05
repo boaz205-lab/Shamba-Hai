@@ -215,9 +215,8 @@ class AdvisoryAgent(BaseAgent):
     description_en = "Comprehensive Good Agricultural Practices (GAP) for 20+ crops: planting depth, spacing, fertilizers, intercropping, and harvest."
     description_sw = "Ushauri mpana wa kilimo bora kwa mazao 20+: upandaji, nafasi, mbolea, mzunguko wa mazao, na uvunaji."
 
-    def handle(self, ctx: AgentContext) -> AgentResult:
-        crop = ctx.crop or "maize"
-        guide = GAP_GUIDE.get(crop) or {
+    def _guide_for(self, crop: str) -> dict[str, Any]:
+        return GAP_GUIDE.get(crop) or {
             "spacing": "Follow crop-specific row spacing allowing airflow & weeding",
             "seed_rate": "Use certified seed matched to local agro-zone",
             "depth_method": "Plant 2-4 cm deep into moist, weed-free, well-drained soil",
@@ -227,8 +226,9 @@ class AdvisoryAgent(BaseAgent):
             "harvest_en": "Harvest at physiological maturity and dry/cool rapidly to reduce post-harvest loss.",
             "harvest_sw": "Vuna zao likikomaa kikamilifu na hifadhi au kausha haraka kuepuka hasara.",
         }
-        crop_label = crop_display_name(crop, ctx.language)
 
+    def handle(self, ctx: AgentContext) -> AgentResult:
+        crops = ctx.crops or ([ctx.crop] if ctx.crop else ["maize"])
         weather = self.apis.get_weather_and_soil_moisture(ctx.lat, ctx.lon)
         wiki = self.apis.get_wikipedia_summary("Good_agricultural_practice", lang="en")
         daily = weather["daily"]
@@ -260,47 +260,75 @@ class AdvisoryAgent(BaseAgent):
         soil_temp_note_en = f" (Soil temp: {soil_temp}°C)" if soil_temp is not None else ""
         soil_temp_note_sw = f" (Joto la udongo: {soil_temp}°C)" if soil_temp is not None else ""
 
+        sections: list[str] = []
+        summary_points: list[str] = []
+        guides_map: dict[str, dict[str, Any]] = {}
+
+        for crop in crops:
+            guide = self._guide_for(crop)
+            guides_map[crop] = guide
+            crop_label = crop_display_name(crop, ctx.language)
+            if ctx.language == "sw":
+                sections.append(
+                    f"**Ushauri wa Kilimo na Upandaji ({crop_label}) — {ctx.location}**\n"
+                    f"- **Nafasi & Kiwango cha Mbegu:** {guide['spacing']} | **Mbegu:** {guide['seed_rate']}.\n"
+                    f"- **Kina & Mbinu ya Kupanda:** {guide['depth_method']}{soil_temp_note_sw}.\n"
+                    f"- **Mbolea ya Kupandia:** {guide['basal']}.\n"
+                    f"- **Mbolea ya Kukuzia:** {guide['topdress']}.\n"
+                    f"- **Mchanganyiko & Mzunguko wa Mazao:** {guide['intercrop']}.\n"
+                    f"- **Wakati wa Kuvuna:** {guide['harvest_sw']}"
+                )
+            else:
+                sections.append(
+                    f"**Planting & Agronomic Advisory ({crop_label}) — {ctx.location}**\n"
+                    f"- **Spacing & Seed Rate:** {guide['spacing']} | **Seed Rate:** {guide['seed_rate']}.\n"
+                    f"- **Planting Depth & Method:** {guide['depth_method']}{soil_temp_note_en}.\n"
+                    f"- **Land Prep & Basal Nutrition:** {guide['basal']}.\n"
+                    f"- **Top-Dressing Schedule:** {guide['topdress']}.\n"
+                    f"- **Intercropping & Rotation:** {guide['intercrop']}.\n"
+                    f"- **Harvest & Post-Harvest:** {guide['harvest_en']}"
+                )
+            summary_points.append(f"{crop_label}: {guide['spacing']}")
+
+        if len(crops) > 1:
+            joined_labels = ", ".join(crop_display_name(c, ctx.language) for c in crops)
+            if ctx.language == "sw":
+                sections.append(
+                    f"**Ushauri wa Mchanganyiko ({joined_labels})**\n"
+                    f"- **Mpangilio wa Shamba:** Tenga mistari au changanya mikunde (kama maharage/kunde) katikati ya mistari ya mazao marefu wakati wa miezi 3 ya kwanza kabla ya kivuli kuongezeka.\n"
+                    f"- **Dirisha la Shamba Wiki Hii:** {window_sw}"
+                )
+            else:
+                sections.append(
+                    f"**Combined Multi-Crop Plan ({joined_labels})**\n"
+                    f"- **Intercropping Layout:** Pair short-duration legumes (e.g., beans/cowpeas) between wider rows during the first 2-3 months before tall/root crops close canopy.\n"
+                    f"- **This Week's Field Window:** {window_en}"
+                )
+        else:
+            if ctx.language == "sw":
+                sections[-1] += f"\n- **Dirisha la Shamba Wiki Hii:** {window_sw}"
+            else:
+                sections[-1] += f"\n- **This Week's Field Window:** {window_en}"
+
         if ctx.language == "sw":
-            answer = (
-                f"**Ushauri wa Kilimo na Upandaji ({crop_label}) — {ctx.location}**\n"
-                f"- **Nafasi & Kiwango cha Mbegu:** {guide['spacing']} | **Mbegu:** {guide['seed_rate']}.\n"
-                f"- **Kina & Mbinu ya Kupanda:** {guide['depth_method']}{soil_temp_note_sw}.\n"
-                f"- **Mbolea ya Kupandia:** {guide['basal']}.\n"
-                f"- **Mbolea ya Kukuzia:** {guide['topdress']}.\n"
-                f"- **Mchanganyiko & Mzunguko wa Mazao:** {guide['intercrop']}.\n"
-                f"- **Wakati wa Kuvuna:** {guide['harvest_sw']}\n"
-                f"- **Dirisha la Shamba Wiki Hii:** {window_sw}"
-            )
             recs = [
                 "Palilia shamba ndani ya wiki 2-3 za kwanza kuzuia ushindani wa magugu.",
                 "Andaa shamba kwa kina na changanya mbolea ya asili kabla ya mvua kuanza.",
             ]
         else:
-            answer = (
-                f"**Planting & Agronomic Advisory ({crop_label}) — {ctx.location}**\n"
-                f"- **Spacing & Seed Rate:** {guide['spacing']} | **Seed Rate:** {guide['seed_rate']}.\n"
-                f"- **Planting Depth & Method:** {guide['depth_method']}{soil_temp_note_en}.\n"
-                f"- **Land Prep & Basal Nutrition:** {guide['basal']}.\n"
-                f"- **Top-Dressing Schedule:** {guide['topdress']}.\n"
-                f"- **Intercropping & Rotation:** {guide['intercrop']}.\n"
-                f"- **Harvest & Post-Harvest:** {guide['harvest_en']}\n"
-                f"- **This Week's Field Window:** {window_en}"
-            )
             recs = [
                 "Weed within the first 2-3 weeks after emergence to protect early yield potential.",
                 "Prepare seedbeds cleanly and incorporate organic compost before onset of rains.",
             ]
 
+        summary_points.append(f"3d/7d rain: {rain_3d} / {rain_7d} mm")
+
         return AgentResult(
             agent_name=self.name,
             language=ctx.language,
-            answer=answer,
-            summary_points=[
-                f"Spacing: {guide['spacing']}",
-                f"Basal: {guide['basal']}",
-                f"3d/7d rain: {rain_3d} / {rain_7d} mm",
-            ],
+            answer="\n\n".join(sections),
+            summary_points=summary_points,
             recommendations=recs,
             apis_used=[weather["api"], wiki["api"]],
-            data={"crop": crop, "guide": guide, "rain_3d_mm": rain_3d, "rain_7d_mm": rain_7d},
+            data={"crop": crops[0], "crops": crops, "guide": guides_map[crops[0]], "guides": guides_map, "rain_3d_mm": rain_3d, "rain_7d_mm": rain_7d},
         )
