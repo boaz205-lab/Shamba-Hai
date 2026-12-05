@@ -2,30 +2,34 @@
 
 Shamba Hai is a bilingual English/Kiswahili agricultural assistant for smallholder farmers. It combines conversational crop advice, weather and soil data, market information, pest and disease guidance, plant image identification, and SQLite-backed farm inventory management.
 
-The frontend is a React + TypeScript PWA dashboard. The backend is a FastAPI application with eight specialized agents and a keyword-based orchestration layer.
+The frontend is a React + TypeScript PWA dashboard. The backend is a FastAPI application with nine specialized agents and a keyword- and symptom-based orchestration layer.
 
 ## Features
 
 ### Bilingual agricultural chat
 
-- English and Kiswahili responses
-- Automatic language detection or a forced language in the request
-- Local farm location, latitude, longitude, currency, farm type, and prompt context
-- Routing to one primary agent and, when relevant, one supporting agent
+- English and Kiswahili responses with a quick `EN` / `SW` toggle in the header
+- Light and dark theme toggle in the header, retracted icon sidebar with persistent chat history, and a dedicated Farm Inventory page
+- Automatic language detection or a forced language in the request / Settings
+- Local farm location (with automatic geocoding on update), latitude, longitude, currency, farm type, and prompt context
+- Combined multi-crop query support (e.g., `how to plant maize, beans and cassava`)
+- Clarity-aware follow-up questions (`clarity_score`, `needs_clarification`, `follow_up_questions`) to refine solutions
+- Routing to one primary agent and, when relevant, supporting agents
 - Grounded answers that can optionally be polished by an OpenAI-compatible LLM
 
-### Eight specialized agents
+### Nine specialized agents
 
 | Agent | Responsibilities |
 | --- | --- |
 | `crop_intel_agent` | Crop profiles, varieties, maturity, rainfall requirements, altitude, soil pH, taxonomy, yields, and climate fit |
-| `advisory_agent` | Planting depth, spacing, seed rates, fertilizer schedules, intercropping, rotation, and harvest guidance |
+| `advisory_agent` | Planting depth, spacing, seed rates, fertilizer schedules, intercropping, multi-crop plans, rotation, and harvest guidance |
 | `inventory_agent` | Storage facilities, stock batches, FEFO/expiry inspection, inventory commands, and spoilage risk |
 | `market_intel_agent` | Farmgate and wholesale estimates, currency conversion, market trends, and sell-or-hold guidance |
 | `weather_climate_agent` | Open-Meteo forecasts, NASA POWER agro-climate data, rainfall alerts, and spray windows |
-| `pest_disease_agent` | Symptom matching, fungal pressure, taxonomic references, and integrated pest management |
+| `pest_disease_agent` | Bilingual symptom-dictionary matching, fungal pressure, taxonomic references, and integrated pest management |
 | `soil_irrigation_agent` | ISRIC SoilGrids properties, soil moisture, FAO evapotranspiration, and irrigation needs |
-| `image_id_agent` | Plant or leaf identification, disease triage, RGB foliage telemetry, and optional species identification |
+| `image_id_agent` | Plant or leaf identification, disease triage, RGB foliage telemetry, and optional species identification (reports `Not sure` when confidence is low) |
+| `dairy_poultry_agent` | Dairy cattle & poultry management, rearing, housing, feeding rations, vaccination schedules, and symptom-based disease triage |
 
 ### Plant image identification
 
@@ -64,13 +68,14 @@ Shamba-Hai/
 │   ├── main.py                 # FastAPI application and API routes
 │   ├── run.py                  # Interactive startup runner
 │   ├── app/
-│   │   ├── agents/             # Eight specialist agents
+│   │   ├── agents/             # Nine specialist agents (crops, livestock, vision, weather, market, storage)
 │   │   ├── services/           # HTTP/API, LLM, and ONNX integrations
 │   │   ├── storage/db.py       # SQLite inventory repository
 │   │   ├── config.py           # Environment and runtime settings
-│   │   ├── language.py         # Language, crop, and location helpers
+│   │   ├── language.py         # Language, multi-crop, and location helpers
 │   │   ├── models.py           # Pydantic request and response models
-│   │   └── orchestrator.py     # Query routing and agent coordination
+│   │   ├── symptoms.py         # Bilingual symptom-to-disease dictionary (crops & livestock)
+│   │   └── orchestrator.py     # Query routing, clarity assessment, and agent coordination
 │   ├── data/                   # Runtime configuration and local ONNX models
 │   └── tests/                  # Backend integration tests
 ├── frontend/
@@ -231,11 +236,11 @@ The orchestrator detects language and crop/location context, calculates routing 
 
 ### Upload or scan a plant image
 
-1. Select the Photo button or open Live Scan.
-2. Upload a clear image or allow camera access.
+1. Click the **Image** icon button beside the chat input area and choose **Camera** or **Upload**.
+2. Upload a clear image or allow camera access for live scanning.
 3. Point the camera at the leaf or plant.
 4. Submit or wait for the live scan result.
-5. Review crop, disease, severity, scientific species, and confidence details.
+5. Review crop, disease, severity, scientific species, and confidence details (if uncertain, Shamba Hai reports `Not sure` instead of guessing).
 
 Live camera identification requires a browser that allows camera access and may require HTTPS or `localhost`.
 
