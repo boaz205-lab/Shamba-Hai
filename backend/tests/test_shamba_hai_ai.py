@@ -65,10 +65,10 @@ def test_shamba_hai_routes_and_eight_bilingual_agents(tmp_path: Path):
     handlers = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
     health = handlers["/health"]()
     assert health["status"] == "ok"
-    assert health["agents"] == 8
+    assert health["agents"] == 9
 
     agents = handlers["/api/agents"]()["agents"]
-    assert len(agents) == 8
+    assert len(agents) == 9
 
     cases = [
         ("Which avocado varieties fit Murang'a climate?", "en", "crop_intel_agent", "avocado"),
@@ -263,4 +263,85 @@ def test_realtime_plant_identification_and_species_mapping(tmp_path: Path):
     assert rt["inference_ms"] == 42.5
     assert rt["species_model_active"] is True
     assert rt["species_predictions"][0]["species"] == "Phaseolus vulgaris L."
+
+
+def test_combined_multi_crop_queries_and_symptoms_and_dairy_poultry(tmp_path: Path):
+    orch = make_offline_orchestrator(tmp_path)
+    app = create_app(orchestrator=orch)
+    handlers = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+
+    # 1. Combined multi-crop query
+    combined_res = handlers["/ask"](FarmerQuery(query="how to plant ,maize, beans and cassava"))
+    assert combined_res.routing.selected_agent == "advisory_agent"
+    assert combined_res.routing.extracted_crops == ["maize", "beans", "cassava"]
+    assert "Maize" in combined_res.answer
+    assert "Beans" in combined_res.answer
+    assert "Cassava" in combined_res.answer
+    assert "Combined Multi-Crop Plan" in combined_res.answer
+
+    # 2. Crop symptom recognition linked to diseases
+    sym_res = handlers["/ask"](
+        FarmerQuery(query="My tomatoes have dark spots and white mold under leaf")
+    )
+    assert sym_res.routing.selected_agent == "pest_disease_agent"
+    assert sym_res.primary_result.data["issue"] == "late_blight"
+    assert "dark spots" in sym_res.primary_result.data["matched_symptoms"]
+
+    # 3. Dairy & poultry management + symptom recognition
+    dairy_res = handlers["/ask"](
+        FarmerQuery(query="My dairy cow has a swollen udder and clots in milk")
+    )
+    assert dairy_res.routing.selected_agent == "dairy_poultry_agent"
+    assert dairy_res.primary_result.data["symptom_matches"][0]["key"] == "mastitis"
+    assert len(dairy_res.primary_result.alerts) >= 1
+
+    poultry_res = handlers["/ask"](
+        FarmerQuery(query="Jinsi ya ufugaji wa kuku wa mayai na ratiba ya chanjo")
+    )
+    assert poultry_res.language == "sw"
+    assert poultry_res.routing.selected_agent == "dairy_poultry_agent"
+    assert "Vifaranga" in poultry_res.answer or "Layers" in poultry_res.answer
+
+    # 4. Follow-up questions on unclear input & previous_query refinement
+    vague_res = handlers["/ask"](FarmerQuery(query="how to plant"))
+    assert vague_res.needs_clarification is True
+    assert vague_res.clarity_score < 0.65
+    assert len(vague_res.follow_up_questions) >= 1
+
+    refined_res = handlers["/ask"](
+        FarmerQuery(query="beans and cassava", previous_query="how to plant")
+    )
+    assert refined_res.routing.extracted_crops == ["beans", "cassava"]
+    assert "Beans" in refined_res.answer and "Cassava" in refined_res.answer
+
+
+def test_image_id_returns_not_sure_instead_of_maize_default(tmp_path: Path):
+    orch = make_offline_orchestrator(tmp_path)
+    app = create_app(orchestrator=orch)
+    handlers = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+
+    res = handlers["/api/identify-image"](
+        FarmerQuery(
+            query="",
+            image_base64=make_tiny_png_b64(),
+            image_filename="unknown_leaf.png",
+        )
+    )
+    assert res.routing.selected_agent == "image_id_agent"
+    assert res.primary_result.data["inferred_crop"] is None
+    assert "Not sure" in res.answer
+    assert "Maize" not in res.answer
+
+    rt = handlers["/api/identify-realtime"](
+        FarmerQuery(
+            query="",
+            image_base64=make_tiny_png_b64(),
+            image_filename="unknown_leaf.png",
+        )
+    )
+    assert rt["crop"] == "unknown"
+    assert "Not sure" in rt["crop_label"]
+    assert "Not sure" in rt["finding"]
+
+
 
