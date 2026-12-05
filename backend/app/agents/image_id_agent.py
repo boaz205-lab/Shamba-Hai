@@ -117,12 +117,26 @@ class ImageIdentificationAgent(BaseAgent):
     def _classify_from_telemetry(
         self,
         stats: Optional[ImageTelemetry],
-        crop: str,
+        crop: Optional[str],
         ambient_rh: float,
         lang: str,
     ) -> tuple[str, str, str, list[str]]:
         """Classify visual leaf stress from RGB pixel percentages + humidity."""
         if not stats or stats.green_pct is None:
+            if not crop:
+                if lang == "sw":
+                    return (
+                        "Sina uhakika — picha imepokewa lakini zao/mmea haujatambuliwa kwa uhakika",
+                        "MEDIUM",
+                        "Piga picha ya karibu kwenye mwanga wa mchana (jani au tunda) au taja jina la zao na dalili unazoona.",
+                        [],
+                    )
+                return (
+                    "Not sure — image received, but the crop/plant could not be identified with certainty",
+                    "MEDIUM",
+                    "Capture a closer, well-lit daylight photo of the leaf or mention the crop name and visible symptoms.",
+                    [],
+                )
             if lang == "sw":
                 return (
                     f"Picha ya {crop_display_name(crop, 'sw')} imepokewa (bila vipimo vya rangi au Vision LLM)",
@@ -245,17 +259,20 @@ class ImageIdentificationAgent(BaseAgent):
         digest = hashlib.sha256(raw_bytes).hexdigest()[:10]
 
         onnx_pred = self.vision.classify(raw_bytes)
-        inferred_crop = (
+        inferred_crop: Optional[str] = (
             ctx.crop
             or extract_crop(ctx.image_filename or "")
             or (onnx_pred.get("inferred_crop") if onnx_pred else None)
-            or "maize"
         )
-        crop_label = crop_display_name(inferred_crop, ctx.language)
+        crop_label = (
+            crop_display_name(inferred_crop, ctx.language)
+            if inferred_crop
+            else ("Sina uhakika (Haijatambuliwa)" if ctx.language == "sw" else "Not sure (Unidentified)")
+        )
         weather = self.apis.get_weather_and_soil_moisture(ctx.lat, ctx.lon)
         ambient_rh = float(weather["current"].get("relative_humidity_2m", 65.0))
-        gbif = self.apis.get_gbif_species(inferred_crop)
-        wiki = self.apis.get_wikipedia_summary(inferred_crop.replace("_", " "), lang=ctx.language)
+        gbif = self.apis.get_gbif_species(inferred_crop) if inferred_crop else {"api": "GBIF (skipped — crop unsure)", "scientific_name": "Unidentified", "family": "N/A"}
+        wiki = self.apis.get_wikipedia_summary(inferred_crop.replace("_", " "), lang=ctx.language) if inferred_crop else {"api": "Wikipedia (skipped — crop unsure)", "extract": ""}
 
         data_url = ctx.image_base64 if ctx.image_base64.startswith("data:") else f"data:{mime};base64,{ctx.image_base64}"
         vision_answer = self._optional_vision_llm(data_url, ctx)
@@ -269,7 +286,14 @@ class ImageIdentificationAgent(BaseAgent):
             top_conf = round(float(onnx_pred["confidence"]) * 100.0, 1)
             disease_crop = self.vision.infer_crop_from_label(top_lbl)
             species_preds = onnx_pred.get("species_predictions") or []
-            if species_preds and disease_crop and disease_crop != inferred_crop and not onnx_pred.get("is_healthy"):
+            if onnx_pred.get("low_confidence"):
+                severity = "MEDIUM"
+                finding = (
+                    f"Not sure — low confidence ({top_lbl} {top_conf}%). Please capture a clearer daylight close-up."
+                    if ctx.language == "en"
+                    else f"Sina uhakika — uhakika ni mdogo ({top_lbl} {top_conf}%). Piga picha ya karibu kwenye mwanga wa mchana."
+                )
+            elif species_preds and disease_crop and disease_crop != inferred_crop and not onnx_pred.get("is_healthy"):
                 sp = species_preds[0]
                 sp_conf = round(float(sp["confidence"]) * 100.0, 1)
                 finding = (
@@ -343,8 +367,12 @@ class ImageIdentificationAgent(BaseAgent):
             answer = (
                 f"**Utambuzi wa Picha ya Zao ({crop_label}) — {ctx.location}**\n"
                 f"- **Faili:** `{fname}` ({mime}, {size_kb} KB, {dims_str}, ID `#{digest}`).\n"
-                f"- **Zao Linalohusishwa (GBIF):** {gbif.get('scientific_name', inferred_crop)} *(Familia: {gbif.get('family', 'N/A')})*.\n"
-                f"- **Matokeo ya Uchambuzi:** {finding} (**Kiwango cha Tahadhari:** {severity}).\n"
+                + (
+                    f"- **Zao Linalohusishwa (GBIF):** {gbif.get('scientific_name', inferred_crop)} *(Familia: {gbif.get('family', 'N/A')})*.\n"
+                    if inferred_crop
+                    else "- **Utambuzi wa Zao:** Sina uhakika wa zao kutoka kwenye picha hii.\n"
+                )
+                + f"- **Matokeo ya Uchambuzi:** {finding} (**Kiwango cha Tahadhari:** {severity}).\n"
             )
             if species_line:
                 answer += f"- **Aina ya Mimea (PlantNet 7,806 Species ONNX):** {species_line}.\n"
@@ -366,8 +394,12 @@ class ImageIdentificationAgent(BaseAgent):
             answer = (
                 f"**Crop & Plant Image Identification ({crop_label}) — {ctx.location}**\n"
                 f"- **Image File:** `{fname}` ({mime}, {size_kb} KB, {dims_str}, ID `#{digest}`).\n"
-                f"- **Taxonomic Match (GBIF):** {gbif.get('scientific_name', inferred_crop)} *(Family: {gbif.get('family', 'N/A')})*.\n"
-                f"- **Visual Triage Finding:** {finding} (**Severity:** {severity}).\n"
+                + (
+                    f"- **Taxonomic Match (GBIF):** {gbif.get('scientific_name', inferred_crop)} *(Family: {gbif.get('family', 'N/A')})*.\n"
+                    if inferred_crop
+                    else "- **Crop Match:** Not sure — could not confidently identify the crop from this image.\n"
+                )
+                + f"- **Visual Triage Finding:** {finding} (**Severity:** {severity}).\n"
             )
             if species_line:
                 answer += f"- **Botanical Species (PlantNet 7,806 Species ONNX):** {species_line}.\n"
@@ -425,21 +457,32 @@ class ImageIdentificationAgent(BaseAgent):
         width, height = _extract_dimensions(raw_bytes, mime)
         onnx_pred = self.vision.classify(raw_bytes)
 
-        inferred_crop = (
+        inferred_crop: Optional[str] = (
             extract_crop(image_filename or "")
             or (onnx_pred.get("inferred_crop") if onnx_pred else None)
-            or "maize"
         )
-        crop_label = crop_display_name(inferred_crop, "sw" if language == "sw" else "en")
+        lang_code = "sw" if language == "sw" else "en"
+        crop_label = (
+            crop_display_name(inferred_crop, lang_code)
+            if inferred_crop
+            else ("Sina uhakika (Haijatambuliwa)" if lang_code == "sw" else "Not sure (Unidentified)")
+        )
         finding, severity, action_rec, _ = self._classify_from_telemetry(
-            image_stats, inferred_crop, 65.0, "sw" if language == "sw" else "en"
+            image_stats, inferred_crop, 65.0, lang_code
         )
         if onnx_pred and onnx_pred.get("top_label"):
             top_lbl = onnx_pred["top_label"]
             top_conf = round(float(onnx_pred["confidence"]) * 100.0, 1)
             disease_crop = self.vision.infer_crop_from_label(top_lbl)
             species_preds = onnx_pred.get("species_predictions") or []
-            if species_preds and disease_crop and disease_crop != inferred_crop and not onnx_pred.get("is_healthy"):
+            if onnx_pred.get("low_confidence"):
+                finding = (
+                    f"Sina uhakika — picha haijasomeka vizuri ({top_lbl} {top_conf}%)"
+                    if lang_code == "sw"
+                    else f"Not sure — low confidence ({top_lbl} {top_conf}%). Hold camera closer to leaf."
+                )
+                severity = "MEDIUM"
+            elif species_preds and disease_crop and disease_crop != inferred_crop and not onnx_pred.get("is_healthy"):
                 sp = species_preds[0]
                 sp_conf = round(float(sp["confidence"]) * 100.0, 1)
                 finding = f"{sp['species']} ({sp_conf}%)"
@@ -456,7 +499,7 @@ class ImageIdentificationAgent(BaseAgent):
                 severity = "HIGH" if any(k in top_lbl.lower() for k in ("blight", "virus", "rot", "bacterial", "greening")) else "MEDIUM"
 
         return {
-            "crop": inferred_crop,
+            "crop": inferred_crop or "unknown",
             "crop_label": crop_label,
             "finding": finding,
             "severity": severity,
