@@ -32,10 +32,7 @@ class MarketIntelAgent(BaseAgent):
         self.db = db
 
     def handle(self, ctx: AgentContext) -> AgentResult:
-        crop = ctx.crop or "maize"
-        crop_label = crop_display_name(crop, ctx.language)
-        bench = MARKET_BENCHMARKS_USD_KG.get(crop, MARKET_BENCHMARKS_USD_KG["maize"])
-
+        crops = ctx.crops or ([ctx.crop] if ctx.crop else ["maize"])
         fx = self.apis.get_exchange_rates()
         wb_country = "TZA" if "tanzania" in ctx.location.lower() or ctx.currency == "TZS" else "KEN"
         wb = self.apis.get_world_bank_crop_index(wb_country)
@@ -43,74 +40,88 @@ class MarketIntelAgent(BaseAgent):
         cur = ctx.currency.upper() if ctx.currency.upper() in fx["rates"] else "KES"
         rate = float(fx["rates"][cur])
 
-        farmgate_local = round(bench["farmgate_usd"] * rate, 2)
-        wholesale_local = round(bench["wholesale_usd"] * rate, 2)
-        bag_kg = bench["bag_kg"]
-        bag_wholesale = round(wholesale_local * bag_kg, 0)
+        sections: list[str] = []
+        summary_points: list[str] = []
+        first_data: dict[str, Any] = {}
 
-        stock_lots = self.db.list_inventory(crop=crop)
-        total_stock_kg = round(sum(i["quantity_kg"] for i in stock_lots), 1)
-        est_revenue = round(total_stock_kg * wholesale_local, 0)
+        for idx, crop in enumerate(crops):
+            crop_label = crop_display_name(crop, ctx.language)
+            bench = MARKET_BENCHMARKS_USD_KG.get(crop, MARKET_BENCHMARKS_USD_KG["maize"])
 
-        perishable = crop in {"tomatoes", "cabbage", "potatoes"}
-        if perishable:
-            strategy_en = "SELL NOW via regional wholesale/co-op to avoid post-harvest spoilage."
-            strategy_sw = "UZA SASA kupitia soko la jumla au ushirika kuepuka kuharibika kwa mazao."
-        elif bench["trend"] in ("RISING", "BULLISH"):
-            strategy_en = "HOLD IN HERMETIC STORAGE if moisture <13.5% — prices are trending upward."
-            strategy_sw = "HIFADHI KWENYE GHALA BORA (kama unyevu <13.5%) — bei zinapanda."
-        else:
-            strategy_en = "SELL IN STAGED BATCHES to lock steady cashflow and reduce price swings."
-            strategy_sw = "UZA KWA AWAMU ili kupata fedha za uhakika na kupunguza hatari ya kushuka kwa bei."
+            farmgate_local = round(bench["farmgate_usd"] * rate, 2)
+            wholesale_local = round(bench["wholesale_usd"] * rate, 2)
+            bag_kg = bench["bag_kg"]
+            bag_wholesale = round(wholesale_local * bag_kg, 0)
+
+            stock_lots = self.db.list_inventory(crop=crop)
+            total_stock_kg = round(sum(i["quantity_kg"] for i in stock_lots), 1)
+            est_revenue = round(total_stock_kg * wholesale_local, 0)
+
+            perishable = crop in {"tomatoes", "cabbage", "potatoes"}
+            if perishable:
+                strategy_en = "SELL NOW via regional wholesale/co-op to avoid post-harvest spoilage."
+                strategy_sw = "UZA SASA kupitia soko la jumla au ushirika kuepuka kuharibika kwa mazao."
+            elif bench["trend"] in ("RISING", "BULLISH"):
+                strategy_en = "HOLD IN HERMETIC STORAGE if moisture <13.5% — prices are trending upward."
+                strategy_sw = "HIFADHI KWENYE GHALA BORA (kama unyevu <13.5%) — bei zinapanda."
+            else:
+                strategy_en = "SELL IN STAGED BATCHES to lock steady cashflow and reduce price swings."
+                strategy_sw = "UZA KWA AWAMU ili kupata fedha za uhakika na kupunguza hatari ya kushuka kwa bei."
+
+            if ctx.language == "sw":
+                sec = (
+                    f"**Ujasusi wa Soko: {crop_label} — {ctx.location} ({cur})**\n"
+                    f"- **Bei ya Shambani (makadirio):** {cur} {farmgate_local:,.2f}/kg.\n"
+                    f"- **Bei ya Jumla Sokoni:** {cur} {wholesale_local:,.2f}/kg (~{cur} {bag_wholesale:,.0f} kwa gunia la {bag_kg} kg).\n"
+                    f"- **Mwenendo wa Soko:** {bench['trend']} | **Kiwango cha Ubadilishaji ({fx['api']}):** 1 USD = {rate:,.2f} {cur}.\n"
+                    f"- **Akiba Yako Ghalani:** {total_stock_kg} kg (Thamani ya jumla ~{cur} {est_revenue:,.0f}).\n"
+                    f"- **Mkakati wa Mauzo:** {strategy_sw}"
+                )
+                if idx == 0:
+                    sec += f"\n- **Fahirisi ya Uzalishaji (World Bank - {wb['country']} {wb['year']}):** {wb['crop_production_index']}."
+            else:
+                sec = (
+                    f"**Market Intelligence: {crop_label} — {ctx.location} ({cur})**\n"
+                    f"- **Estimated Farmgate Price:** {cur} {farmgate_local:,.2f}/kg.\n"
+                    f"- **Estimated Wholesale Price:** {cur} {wholesale_local:,.2f}/kg (~{cur} {bag_wholesale:,.0f} per {bag_kg}-kg bag).\n"
+                    f"- **Price Trend:** {bench['trend']} | **Live FX ({fx['api']}):** 1 USD = {rate:,.2f} {cur}.\n"
+                    f"- **Your Stored Stock:** {total_stock_kg} kg (Est. wholesale value ~{cur} {est_revenue:,.0f}).\n"
+                    f"- **Recommended Strategy:** {strategy_en}"
+                )
+                if idx == 0:
+                    sec += f"\n- **National Crop Production Index (World Bank - {wb['country']} {wb['year']}):** {wb['crop_production_index']}."
+            sections.append(sec)
+            summary_points.append(f"{crop_label}: {cur} {wholesale_local:,.2f}/kg")
+            if idx == 0:
+                first_data = {
+                    "crop": crop,
+                    "crops": crops,
+                    "currency": cur,
+                    "fx_rate_per_usd": rate,
+                    "farmgate_per_kg": farmgate_local,
+                    "wholesale_per_kg": wholesale_local,
+                    "bag_wholesale": bag_wholesale,
+                    "stored_kg": total_stock_kg,
+                    "world_bank": wb,
+                }
 
         if ctx.language == "sw":
-            answer = (
-                f"**Ujasusi wa Soko: {crop_label} — {ctx.location} ({cur})**\n"
-                f"- **Bei ya Shambani (makadirio):** {cur} {farmgate_local:,.2f}/kg.\n"
-                f"- **Bei ya Jumla Sokoni:** {cur} {wholesale_local:,.2f}/kg (~{cur} {bag_wholesale:,.0f} kwa gunia la {bag_kg} kg).\n"
-                f"- **Mwenendo wa Soko:** {bench['trend']} | **Kiwango cha Ubadilishaji ({fx['api']}):** 1 USD = {rate:,.2f} {cur}.\n"
-                f"- **Fahirisi ya Uzalishaji (World Bank - {wb['country']} {wb['year']}):** {wb['crop_production_index']}.\n"
-                f"- **Akiba Yako Ghalani:** {total_stock_kg} kg (Thamani ya jumla ~{cur} {est_revenue:,.0f}).\n"
-                f"- **Mkakati wa Mauzo:** {strategy_sw}"
-            )
             recs = [
-                f"Linganisha wanunuzi wa moja kwa moja na vyama vya ushirika kabla ya kuuza gunia la {bag_kg} kg.",
+                "Linganisha wanunuzi wa moja kwa moja na vyama vya ushirika kabla ya kuuza.",
                 "Chambua na panga daraja (Grade A/B) kabla ya kufika sokoni kupata bei ya juu.",
             ]
         else:
-            answer = (
-                f"**Market Intelligence: {crop_label} — {ctx.location} ({cur})**\n"
-                f"- **Estimated Farmgate Price:** {cur} {farmgate_local:,.2f}/kg.\n"
-                f"- **Estimated Wholesale Price:** {cur} {wholesale_local:,.2f}/kg (~{cur} {bag_wholesale:,.0f} per {bag_kg}-kg bag).\n"
-                f"- **Price Trend:** {bench['trend']} | **Live FX ({fx['api']}):** 1 USD = {rate:,.2f} {cur}.\n"
-                f"- **National Crop Production Index (World Bank - {wb['country']} {wb['year']}):** {wb['crop_production_index']}.\n"
-                f"- **Your Stored Stock:** {total_stock_kg} kg (Est. wholesale value ~{cur} {est_revenue:,.0f}).\n"
-                f"- **Recommended Strategy:** {strategy_en}"
-            )
             recs = [
-                f"Compare direct cooperative buyers vs. local wholesale brokers before dispatching {bag_kg}-kg bags.",
+                "Compare direct cooperative buyers vs. local wholesale brokers before dispatching bags.",
                 "Grade and clean produce before market delivery to capture Grade-A wholesale premiums.",
             ]
 
         return AgentResult(
             agent_name=self.name,
             language=ctx.language,
-            answer=answer,
-            summary_points=[
-                f"Farmgate: {cur} {farmgate_local:,.2f}/kg",
-                f"Wholesale: {cur} {wholesale_local:,.2f}/kg",
-                f"Stored stock: {total_stock_kg} kg",
-            ],
+            answer="\n\n".join(sections),
+            summary_points=summary_points,
             recommendations=recs,
             apis_used=[fx["api"], wb["api"]],
-            data={
-                "crop": crop,
-                "currency": cur,
-                "fx_rate_per_usd": rate,
-                "farmgate_per_kg": farmgate_local,
-                "wholesale_per_kg": wholesale_local,
-                "bag_wholesale": bag_wholesale,
-                "stored_kg": total_stock_kg,
-                "world_bank": wb,
-            },
+            data=first_data,
         )
