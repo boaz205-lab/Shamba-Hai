@@ -1003,7 +1003,7 @@
   padding: 14px 12px;
   overflow-y: auto;
   border-radius: 16px;
-  background: #f2f3f3;
+  background: var(--chat-bg);
   color: var(--text);
 }
 
@@ -1047,7 +1047,7 @@
   min-width: 0;
   padding: 9px 10px;
   border-radius: 9px;
-  background: #ffffff;
+  background: var(--surface);
 }
 
 .farm-status-item span {
@@ -1169,6 +1169,16 @@
 
 :root[data-theme="dark"] .chat-bubble.assistant {
   background: var(--accent-soft);
+}
+
+:root[data-theme="dark"] .status-pill {
+  background: #1c3e2a;
+  color: #95dfab;
+}
+
+:root[data-theme="dark"] .status-pill.offline {
+  background: #492d20;
+  color: #ffc09d;
 }
 
 :root[data-theme="dark"] .upload-icon-label {
