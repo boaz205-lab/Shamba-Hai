@@ -1128,7 +1128,6 @@ function App() {
             onClick={() => {
               setSidebarTab("history");
               setActivePage("chat");
-              setSidebarOpen(true);
             }}
           >
             <HistoryIcon />
@@ -1157,7 +1156,6 @@ function App() {
             className={`sidebar-tab ${sidebarTab === "settings" ? "active" : ""}`}
             onClick={() => {
               setSidebarTab("settings");
-              setSidebarOpen(true);
             }}
           >
             <SettingsIcon />
