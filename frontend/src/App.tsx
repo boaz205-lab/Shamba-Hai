@@ -299,6 +299,15 @@ function ChatIcon() {
   );
 }
 
+function SendIcon() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 19V5" />
+      <path d="m5 12 7-7 7 7" />
+    </svg>
+  );
+}
+
 function LeafIcon() {
   return (
     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#22c55e" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -377,6 +386,9 @@ function App() {
   const [sidebarTab, setSidebarTab] = useState<"history" | "settings">("history");
   const [activePage, setActivePage] = useState<"chat" | "inventory">("chat");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [isDesktopViewport, setIsDesktopViewport] = useState(() => window.matchMedia("(min-width: 769px)").matches);
+  const [composerDocked, setComposerDocked] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     try {
       const saved = localStorage.getItem(LOCAL_THEME_KEY);
@@ -451,6 +463,17 @@ function App() {
       // Ignore
     }
   }, [theme]);
+
+  useEffect(() => {
+    const desktopQuery = window.matchMedia("(min-width: 769px)");
+    function onViewportChange(event: MediaQueryListEvent) {
+      setIsDesktopViewport(event.matches);
+      setSidebarOpen(false);
+      setSidebarCollapsed(false);
+    }
+    desktopQuery.addEventListener("change", onViewportChange);
+    return () => desktopQuery.removeEventListener("change", onViewportChange);
+  }, []);
 
   useEffect(() => {
     if (!imageMenuOpen) return;
@@ -647,6 +670,7 @@ function App() {
 
   function startNewChat() {
     setChatHistory([]);
+    setComposerDocked(false);
     setActiveSessionId(`chat-${Date.now()}`);
     setReplyContextQuery(null);
     setErrorMsg(null);
@@ -656,6 +680,7 @@ function App() {
   function loadChatSession(session: ChatSession) {
     setActiveSessionId(session.id);
     setChatHistory(session.turns || []);
+    setComposerDocked((session.turns || []).length > 0);
     setReplyContextQuery(null);
     setErrorMsg(null);
     setActivePage("chat");
@@ -902,6 +927,7 @@ function App() {
     attachedStats: ImageTelemetry | null,
     overridePrevQuery?: string | null
   ) {
+    setComposerDocked(true);
     const q = textQuery.trim();
     if (!q && !attachedB64) {
       setErrorMsg(isSw ? "Andika swali au pakia picha kabla ya kutuma." : "Please type a question or upload a photo before sending.");
@@ -1038,16 +1064,30 @@ function App() {
         Skip to chat
       </a>
 
-      <header className={`shamba-header ${activePage === "chat" ? "has-status-panel" : ""}`}>
+      <header className={`shamba-header ${activePage === "chat" ? "has-status-panel" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
         <div className="header-left">
           <button
             type="button"
             className="icon-btn"
-            aria-label={sidebarOpen ? (isSw ? "Funga menyu ya pembeni" : "Close sidebar") : isSw ? "Fungua menyu ya pembeni" : "Open sidebar"}
-            title={sidebarOpen ? (isSw ? "Funga menyu ya pembeni" : "Close sidebar") : isSw ? "Fungua menyu ya pembeni" : "Open sidebar"}
-            aria-expanded={sidebarOpen}
+            aria-label={
+              isDesktopViewport
+                ? sidebarCollapsed ? (isSw ? "Panua menyu ya pembeni" : "Expand sidebar") : (isSw ? "Funga menyu ya pembeni" : "Collapse sidebar")
+                : sidebarOpen ? (isSw ? "Funga menyu ya pembeni" : "Close sidebar") : (isSw ? "Fungua menyu ya pembeni" : "Open sidebar")
+            }
+            title={
+              isDesktopViewport
+                ? sidebarCollapsed ? (isSw ? "Panua menyu ya pembeni" : "Expand sidebar") : (isSw ? "Funga menyu ya pembeni" : "Collapse sidebar")
+                : sidebarOpen ? (isSw ? "Funga menyu ya pembeni" : "Close sidebar") : (isSw ? "Fungua menyu ya pembeni" : "Open sidebar")
+            }
+            aria-expanded={isDesktopViewport ? !sidebarCollapsed : sidebarOpen}
             aria-controls="shamba-left-sidebar"
-            onClick={() => setSidebarOpen((o) => !o)}
+            onClick={() => {
+              if (window.matchMedia("(min-width: 769px)").matches) {
+                setSidebarCollapsed((collapsed) => !collapsed);
+              } else {
+                setSidebarOpen((open) => !open);
+              }
+            }}
           >
             <SidebarIcon />
           </button>
@@ -1100,7 +1140,7 @@ function App() {
 
       <aside
         id="shamba-left-sidebar"
-        className={`shamba-sidebar ${sidebarOpen ? "open" : ""}`}
+        className={`shamba-sidebar ${sidebarOpen ? "open" : ""} ${sidebarCollapsed ? "collapsed" : ""}`}
         aria-label={isSw ? "Menyu ya pembeni" : "Sidebar"}
       >
         <div className="sidebar-top-bar">
@@ -1128,6 +1168,7 @@ function App() {
             onClick={() => {
               setSidebarTab("history");
               setActivePage("chat");
+              setSidebarCollapsed(false);
             }}
           >
             <HistoryIcon />
@@ -1156,6 +1197,7 @@ function App() {
             className={`sidebar-tab ${sidebarTab === "settings" ? "active" : ""}`}
             onClick={() => {
               setSidebarTab("settings");
+              setSidebarCollapsed(false);
             }}
           >
             <SettingsIcon />
@@ -1407,7 +1449,7 @@ function App() {
         </aside>
       )}
 
-      <div className={`shamba-workspace ${activePage === "chat" ? "has-status-panel" : ""}`}>
+      <div className={`shamba-workspace ${activePage === "chat" ? "has-status-panel" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
         {activePage === "inventory" ? (
           <main id="main-content" className="inventory-page" aria-label={isSw ? "Akiba ya Shamba" : "Farm Inventory"}>
             <div className="inventory-page-header">
@@ -1573,7 +1615,11 @@ function App() {
             </div>
           </main>
         ) : (
-        <main id="main-content" className="shamba-main" aria-label={isSw ? "Mazungumzo ya Shamba Hai" : "Shamba Hai AI Chat"}>
+        <main
+          id="main-content"
+          className={`shamba-main ${composerDocked ? "composer-docked" : "composer-centered"}`}
+          aria-label={isSw ? "Mazungumzo ya Shamba Hai" : "Shamba Hai AI Chat"}
+        >
           <div className="chat-feed" aria-live="polite" aria-label={isSw ? "Mazungumzo ya AI" : "AI conversation"}>
             {chatHistory.length === 0 && (
               <div className="chat-empty-hero">
@@ -1848,6 +1894,7 @@ function App() {
                   className="ask-textarea"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
+                  onFocus={() => setComposerDocked(true)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
@@ -1861,8 +1908,14 @@ function App() {
                   }
                 />
 
-                <button type="submit" className="shamba-btn primary composer-send-btn" disabled={loading}>
-                  {loading ? (isSw ? "Inatuma..." : "Thinking...") : isSw ? "Tuma" : "Send"}
+                <button
+                  type="submit"
+                  className={`shamba-btn primary composer-send-btn ${loading ? "is-loading" : ""}`}
+                  aria-label={loading ? (isSw ? "Inatuma" : "Sending") : isSw ? "Tuma" : "Send"}
+                  title={loading ? (isSw ? "Inatuma..." : "Sending...") : isSw ? "Tuma" : "Send"}
+                  disabled={loading}
+                >
+                  {loading ? (isSw ? "Inatuma..." : "Sending...") : <SendIcon />}
                 </button>
               </div>
               <div className="composer-actions">
@@ -1876,7 +1929,7 @@ function App() {
         )}
       </div>
 
-      <footer className="dashboard-footer">
+      <footer className={`dashboard-footer ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
         <p>&copy; 2026 Shamba Hai. All rights reserved.</p>
       </footer>
     </div>
