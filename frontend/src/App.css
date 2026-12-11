@@ -1147,21 +1147,100 @@
 }
 
 .chat-bubble.user {
-  align-self: flex-start;
+  align-self: flex-end;
   max-width: 82%;
-  margin-left: 4%;
+  margin-right: 4%;
   background: #ffffff;
   border: 0;
-  border-radius: 13px;
+  border-radius: 13px 13px 4px 13px;
   box-shadow: 0 2px 8px rgba(36, 42, 40, 0.04);
 }
 
 .chat-bubble.assistant {
-  align-self: flex-end;
+  align-self: flex-start;
   width: 92%;
+  margin-right: auto;
   background: #d9f0eb;
   border: 0;
   box-shadow: none;
+}
+
+.chat-progress {
+  border: 1px solid var(--border);
+}
+
+.progress-log-heading {
+  margin: 0 0 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.agent-progress-log {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-progress-step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.agent-progress-step.active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.agent-progress-step.complete {
+  color: var(--accent);
+}
+
+.agent-progress-marker {
+  display: grid;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--accent);
+  font-size: 0.72rem;
+  line-height: 1;
+}
+
+.agent-progress-step.active .agent-progress-marker {
+  border-color: var(--accent);
+}
+
+.agent-progress-spinner {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: agent-progress-spin 0.75s linear infinite;
+}
+
+.progress-ellipsis {
+  display: inline-block;
+  width: 1em;
+  overflow: hidden;
+  vertical-align: bottom;
+  animation: progress-ellipsis 1.2s steps(4, end) infinite;
+}
+
+@keyframes agent-progress-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes progress-ellipsis {
+  0% { width: 0; }
+  100% { width: 1em; }
 }
 
 .assistant-badge {
@@ -1367,11 +1446,14 @@
 
   .chat-bubble.user {
     max-width: 92%;
-    margin-left: 0;
+    margin-left: auto;
+    margin-right: 0;
   }
 
   .chat-bubble.assistant {
+    align-self: flex-start;
     width: 100%;
+    margin-right: auto;
   }
 
   .composer-input-row {
@@ -1419,5 +1501,227 @@
   .shamba-workspace.has-status-panel,
   .dashboard-footer.has-status-panel {
     margin-right: 0;
+  }
+}
+
+.shamba-main.composer-centered {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 24px;
+}
+
+.shamba-main.composer-centered .chat-feed {
+  position: static;
+  top: auto;
+  left: auto;
+  width: min(100%, 850px);
+  max-height: none;
+  padding: 0 4px;
+  overflow: visible;
+  transform: none;
+}
+
+.shamba-main.composer-centered .chat-empty-hero {
+  margin: 0;
+  padding: 0 16px;
+}
+
+.shamba-main.composer-centered .chat-empty-hero h2 {
+  font-size: clamp(1.6rem, 3vw, 2.25rem);
+}
+
+.shamba-main.composer-centered .chat-empty-hero p {
+  margin: 8px auto 0;
+  max-width: 680px;
+  font-size: clamp(1rem, 1.5vw, 1.2rem);
+}
+
+.shamba-main.composer-centered .ask-composer {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  margin: 0 auto;
+  transform: none;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 14px 16px;
+  box-shadow: 0 8px 26px rgba(36, 42, 40, 0.07);
+}
+
+.shamba-main.composer-centered .ask-composer:focus-within {
+  border-color: var(--accent-bright);
+}
+
+@media (min-width: 769px) {
+  .shamba-shell {
+    background: var(--surface);
+  }
+
+  .shamba-header {
+    min-height: 76px;
+    margin-left: 300px;
+    margin-right: 0;
+    padding: 12px 30px;
+    background: var(--surface);
+    transition: margin-left 0.22s ease;
+  }
+
+  .shamba-sidebar,
+  .shamba-sidebar:not(.open),
+  .shamba-sidebar.open {
+    width: 300px;
+    padding: 0;
+    background: var(--surface);
+    box-shadow: 1px 0 0 var(--border);
+    overflow-y: auto;
+    overflow-x: hidden;
+    transition: width 0.22s ease;
+  }
+
+  .shamba-sidebar .sidebar-top-bar {
+    display: none;
+  }
+
+  .shamba-sidebar .sidebar-tabs {
+    position: static;
+    width: auto;
+    padding: 22px 18px 10px;
+    margin: 0;
+    gap: 5px;
+    background: var(--surface);
+  }
+
+  .shamba-sidebar .sidebar-brand {
+    display: none;
+  }
+
+  .shamba-sidebar .sidebar-tab,
+  .shamba-sidebar:not(.open) .sidebar-tab {
+    justify-content: flex-start;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--text);
+    font-weight: 500;
+  }
+
+  .shamba-sidebar .sidebar-tab:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  .shamba-sidebar .sidebar-tab.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .shamba-sidebar .sidebar-tab-label,
+  .shamba-sidebar:not(.open) .sidebar-tab-label {
+    display: inline;
+  }
+
+  .shamba-sidebar .sidebar-panel-body,
+  .shamba-sidebar:not(.open) .sidebar-panel-body {
+    display: block;
+    height: auto;
+    margin: 0;
+    padding: 8px 20px 20px;
+    overflow: visible;
+    background: var(--surface);
+  }
+
+  .shamba-sidebar.collapsed {
+    width: 64px;
+  }
+
+  .shamba-header.sidebar-collapsed {
+    margin-left: 64px;
+  }
+
+  .shamba-sidebar.collapsed .sidebar-tab-label,
+  .shamba-sidebar.collapsed .sidebar-panel-body {
+    display: none;
+  }
+
+  .shamba-sidebar.collapsed .sidebar-tab,
+  .shamba-sidebar.collapsed:not(.open) .sidebar-tab {
+    justify-content: center;
+    padding: 10px 0;
+  }
+
+  .shamba-workspace {
+    margin-left: 300px;
+    padding: 8px 20px 14px;
+    transition: margin-left 0.22s ease;
+  }
+
+  .shamba-workspace.has-status-panel {
+    margin-right: 205px;
+  }
+
+  .shamba-workspace.sidebar-collapsed {
+    margin-left: 64px;
+  }
+
+  .shamba-main {
+    min-height: calc(100vh - 106px);
+    padding: clamp(24px, 5vh, 64px) clamp(18px, 4vw, 56px);
+    border: 1px solid var(--border);
+    border-radius: 26px;
+    background: var(--surface);
+  }
+
+  .shamba-main.composer-centered .chat-feed,
+  .shamba-main.composer-centered .ask-composer {
+    width: min(100%, 760px);
+  }
+
+  .shamba-main.composer-centered .chat-feed {
+    flex: 0 0 auto;
+    gap: 22px;
+  }
+
+  .farm-status-panel {
+    top: 94px;
+    right: 18px;
+    bottom: 18px;
+    width: 185px;
+    padding: 14px 12px;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    background: var(--surface);
+  }
+
+  .dashboard-footer {
+    margin-left: 300px;
+    margin-right: 205px;
+    transition: margin-left 0.22s ease;
+  }
+
+  .dashboard-footer.sidebar-collapsed {
+    margin-left: 64px;
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1020px) {
+  .shamba-workspace.has-status-panel {
+    margin-right: 0;
+  }
+}
+
+@media (max-width: 768px) {
+  .shamba-main.composer-centered {
+    gap: 20px;
+  }
+
+  .shamba-main.composer-centered .ask-composer {
+    width: 100%;
   }
 }

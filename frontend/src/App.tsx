@@ -413,9 +413,12 @@ function App() {
   const [savingSetup, setSavingSetup] = useState(false);
 
   const [loading, setLoading] = useState(false);
+  const [progressStage, setProgressStage] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
+  const latestAssistantRef = useRef<HTMLDivElement | null>(null);
+  const shouldScrollToResponseRef = useRef(false);
   const [chatSessions, setChatSessions] = useState<ChatSession[]>(() => {
     try {
       const raw = localStorage.getItem(LOCAL_CHAT_SESSIONS_KEY);
@@ -454,6 +457,16 @@ function App() {
   const [stockMsg, setStockMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   const isSw = language === "sw";
+  const latestAssistantTurnId = [...chatHistory].reverse().find((turn) => turn.role === "assistant")?.id;
+  const loadingProgressSteps = isSw
+    ? ["Ninaelewa swali lako", "Nachagua mtaalamu anayefaa", "Ninakusanya taarifa na rasilimali husika"]
+    : ["Thinking through your question", "Selecting the best agent", "Gathering relevant resources"];
+
+  useEffect(() => {
+    if (!shouldScrollToResponseRef.current) return;
+    shouldScrollToResponseRef.current = false;
+    latestAssistantRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [chatHistory]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -949,8 +962,13 @@ function App() {
     setQuery("");
     setReplyContextQuery(null);
     clearPendingImage();
+    setProgressStage(0);
     setLoading(true);
     setErrorMsg(null);
+    const progressTimers = [
+      window.setTimeout(() => setProgressStage(1), 700),
+      window.setTimeout(() => setProgressStage(2), 1700),
+    ];
 
     try {
       const res = await fetch("/ask", {
@@ -974,6 +992,7 @@ function App() {
         throw new Error(errBody?.detail || `Server returned ${res.status}`);
       }
       const data: OrchestratorResponse = await res.json();
+      shouldScrollToResponseRef.current = true;
       setChatHistory((prev) => [
         ...prev,
         {
@@ -998,6 +1017,7 @@ function App() {
             : "Could not get an answer from the server. Check your connection and try again."
       );
     } finally {
+      progressTimers.forEach(window.clearTimeout);
       setLoading(false);
     }
   }
@@ -1645,7 +1665,11 @@ function App() {
                   )}
                 </div>
               ) : (
-                <div key={turn.id} className="chat-bubble assistant">
+                <div
+                  key={turn.id}
+                  ref={turn.id === latestAssistantTurnId ? latestAssistantRef : undefined}
+                  className="chat-bubble assistant"
+                >
                   <div className="assistant-badge">Shamba Hai AI</div>
 
                   {turn.response?.primary_result.alerts?.map((a, idx) => (
@@ -1729,9 +1753,24 @@ function App() {
             )}
 
             {loading && (
-              <div className="chat-bubble assistant">
+              <div className="chat-bubble assistant chat-progress" role="status" aria-live="polite">
                 <div className="assistant-badge">Shamba Hai AI</div>
-                <em>{isSw ? "Inatafuta majibu kutoka kwa wataalamu..." : "Thinking..."}</em>
+                <div className="progress-log-heading">
+                  {isSw ? "Hatua za kuandaa jibu" : "Response progress"}
+                </div>
+                <ol className="agent-progress-log">
+                  {loadingProgressSteps.map((step, index) => {
+                    const state = index < progressStage ? "complete" : index === progressStage ? "active" : "pending";
+                    return (
+                      <li key={step} className={`agent-progress-step ${state}`}>
+                        <span className="agent-progress-marker" aria-hidden="true">
+                          {state === "complete" ? "✓" : state === "active" ? <span className="agent-progress-spinner" /> : ""}
+                        </span>
+                        <span>{step}{state === "active" ? <span className="progress-ellipsis">...</span> : ""}</span>
+                      </li>
+                    );
+                  })}
+                </ol>
               </div>
             )}
           </div>
