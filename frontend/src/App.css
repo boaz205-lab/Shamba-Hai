@@ -1303,6 +1303,18 @@
   }
 }
 
+@media (min-width: 769px) {
+  .sidebar-backdrop {
+    display: none;
+  }
+
+  .shamba-sidebar.open {
+    width: 262px;
+    padding: 0;
+    transform: none;
+  }
+}
+
 @media (min-width: 769px) and (max-width: 1020px) {
   .farm-status-panel {
     display: none;
