@@ -381,9 +381,6 @@ function App() {
     try {
       const saved = localStorage.getItem(LOCAL_THEME_KEY);
       if (saved === "light" || saved === "dark") return saved;
-      if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
-        return "dark";
-      }
     } catch {
       // Ignore
     }
@@ -1041,7 +1038,7 @@ function App() {
         Skip to chat
       </a>
 
-      <header className="shamba-header">
+      <header className={`shamba-header ${activePage === "chat" ? "has-status-panel" : ""}`}>
         <div className="header-left">
           <button
             type="button"
@@ -1119,6 +1116,9 @@ function App() {
         </div>
 
         <div className="sidebar-tabs" role="navigation" aria-label={isSw ? "Sehemu za pembeni" : "Sidebar navigation"}>
+          <div className="sidebar-brand" aria-label="Shamba Hai">
+            <LeafIcon />
+          </div>
           <button
             type="button"
             id="tab-history"
@@ -1373,7 +1373,43 @@ function App() {
         </div>
       </aside>
 
-      <div className="shamba-workspace">
+      {activePage === "chat" && (
+        <aside className="farm-status-panel" aria-label={isSw ? "Muhtasari wa shamba" : "Farm snapshot"}>
+          <div className="status-panel-heading">
+            <h2>{isSw ? "Muhtasari" : "Farm snapshot"}</h2>
+            <span className={`status-pill ${backendError ? "offline" : ""}`}>
+              {backendError ? (isSw ? "Nje ya mtandao" : "Offline") : isSw ? "Tayari" : "Ready"}
+            </span>
+          </div>
+          <div className="farm-status-list">
+            <div className="farm-status-item">
+              <span>{isSw ? "Eneo" : "Location"}</span>
+              <strong>{location || (isSw ? "Haijawekwa" : "Not set")}</strong>
+            </div>
+            <div className="farm-status-item">
+              <span>{isSw ? "Aina ya shamba" : "Farm type"}</span>
+              <strong>{farmType}</strong>
+            </div>
+            <div className="farm-status-item">
+              <span>{isSw ? "Maghala" : "Storage facilities"}</span>
+              <strong>{facilities.length}</strong>
+            </div>
+            <div className="farm-status-item">
+              <span>{isSw ? "Akiba zilizohifadhiwa" : "Stored batches"}</span>
+              <strong>{items.length}</strong>
+            </div>
+            <div className="farm-status-item">
+              <span>{isSw ? "Uwezo uliotumika" : "Storage used"}</span>
+              <strong>{summary ? `${summary.overall_utilization_pct}%` : "—"}</strong>
+            </div>
+          </div>
+          <p className="status-panel-note">
+            {isSw ? "Muhtasari huu hutumia mipangilio na akiba ya sasa ya shamba." : "Live summary from your farm setup and stored crops."}
+          </p>
+        </aside>
+      )}
+
+      <div className={`shamba-workspace ${activePage === "chat" ? "has-status-panel" : ""}`}>
         {activePage === "inventory" ? (
           <main id="main-content" className="inventory-page" aria-label={isSw ? "Akiba ya Shamba" : "Farm Inventory"}>
             <div className="inventory-page-header">
