@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Optional
 
 from app.agents.base import BaseAgent
 from app.language import crop_display_name
@@ -45,7 +45,18 @@ class InventoryAgent(BaseAgent):
         lower = ctx.query.lower()
         action = self._detect_action(lower)
         qty_kg = self._parse_quantity_kg(lower)
-        crop = ctx.crop or "maize"
+        crop = ctx.crop
+        if action in ("add", "dispatch") and qty_kg and not crop:
+            answer = (
+                "Which crop should I add or dispatch? I haven't changed your inventory."
+                if ctx.language == "en"
+                else "Ni zao gani niongeze au nitoe? Sijabadilisha akiba yako."
+            )
+            return AgentResult(
+                agent_name=self.name,
+                language=ctx.language,
+                answer=answer,
+            )
 
         weather = self.apis.get_weather_and_soil_moisture(ctx.lat, ctx.lon)
         ambient_rh = float(weather["current"].get("relative_humidity_2m", 65))
