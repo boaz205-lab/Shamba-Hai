@@ -11,8 +11,7 @@ class SoilIrrigationAgent(BaseAgent):
     description_sw = "Hali ya udongo (pH, mboji, muundo), unyevu wa ardhini, na ratiba ya umwagiliaji maji."
 
     def handle(self, ctx: AgentContext) -> AgentResult:
-        crop = ctx.crop or "maize"
-        crop_label = crop_display_name(crop, ctx.language)
+        crop_label = f" ({crop_display_name(ctx.crop, ctx.language)})" if ctx.crop else ""
 
         soil = self.apis.get_soilgrids_properties(ctx.lat, ctx.lon)
         weather = self.apis.get_weather_and_soil_moisture(ctx.lat, ctx.lon)
@@ -50,7 +49,7 @@ class SoilIrrigationAgent(BaseAgent):
 
         if ctx.language == "sw":
             answer = (
-                f"**Afya ya Udongo na Umwagiliaji ({crop_label}) — {ctx.location}**\n"
+                f"**Afya ya Udongo na Umwagiliaji{crop_label} — {ctx.location}**\n"
                 f"- **Udongo (ISRIC SoilGrids):** pH **{ph}** | Kaboni hai (mboji): **{oc}%** | Mchanga {sand}%, Udongo wa mfinyanzi {clay}%.\n"
                 f"- **Unyevu wa Udongo Sasa (Open-Meteo):** {sm_root} m³/m³ (kina 3–9 cm) | Joto la udongo: {soil_temp}°C.\n"
                 f"- **Uvukizi wa Leo (FAO ET₀):** {et0_today} mm/siku.\n"
@@ -62,7 +61,7 @@ class SoilIrrigationAgent(BaseAgent):
             ]
         else:
             answer = (
-                f"**Soil Health & Irrigation Schedule ({crop_label}) — {ctx.location}**\n"
+                f"**Soil Health & Irrigation Schedule{crop_label} — {ctx.location}**\n"
                 f"- **Soil Profile (ISRIC SoilGrids):** pH **{ph}** | Organic Carbon: **{oc}%** | Sand {sand}%, Clay {clay}%.\n"
                 f"- **Live Root-Zone Moisture (Open-Meteo):** {sm_root} m³/m³ (3–9 cm depth) | Soil Temp: {soil_temp}°C.\n"
                 f"- **Today's Evapotranspiration (FAO ET₀):** {et0_today} mm/day.\n"
