@@ -32,7 +32,19 @@ class MarketIntelAgent(BaseAgent):
         self.db = db
 
     def handle(self, ctx: AgentContext) -> AgentResult:
-        crops = ctx.crops or ([ctx.crop] if ctx.crop else ["maize"])
+        crops = ctx.crops or ([ctx.crop] if ctx.crop else [])
+        if not crops:
+            answer = (
+                "Which crop's market price would you like to check, and in which town?"
+                if ctx.language == "en"
+                else "Unataka kujua bei ya soko la zao gani, na katika mji upi?"
+            )
+            return AgentResult(
+                agent_name=self.name,
+                language=ctx.language,
+                answer=answer,
+            )
+
         fx = self.apis.get_exchange_rates()
         wb_country = "TZA" if "tanzania" in ctx.location.lower() or ctx.currency == "TZS" else "KEN"
         wb = self.apis.get_world_bank_crop_index(wb_country)
@@ -46,7 +58,17 @@ class MarketIntelAgent(BaseAgent):
 
         for idx, crop in enumerate(crops):
             crop_label = crop_display_name(crop, ctx.language)
-            bench = MARKET_BENCHMARKS_USD_KG.get(crop, MARKET_BENCHMARKS_USD_KG["maize"])
+            bench = MARKET_BENCHMARKS_USD_KG.get(crop)
+            if bench is None:
+                sections.append(
+                    (
+                        f"No reference market benchmark is available for {crop_label}."
+                        if ctx.language == "en"
+                        else f"Hakuna bei ya rejea ya soko inayopatikana kwa {crop_label}."
+                    )
+                )
+                summary_points.append(f"{crop_label}: no market benchmark available")
+                continue
 
             farmgate_local = round(bench["farmgate_usd"] * rate, 2)
             wholesale_local = round(bench["wholesale_usd"] * rate, 2)
@@ -92,7 +114,7 @@ class MarketIntelAgent(BaseAgent):
                     sec += f"\n- **National Crop Production Index (World Bank - {wb['country']} {wb['year']}):** {wb['crop_production_index']}."
             sections.append(sec)
             summary_points.append(f"{crop_label}: {cur} {wholesale_local:,.2f}/kg")
-            if idx == 0:
+            if not first_data:
                 first_data = {
                     "crop": crop,
                     "crops": crops,
