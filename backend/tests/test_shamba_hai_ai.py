@@ -307,12 +307,38 @@ def test_combined_multi_crop_queries_and_symptoms_and_dairy_poultry(tmp_path: Pa
     assert vague_res.needs_clarification is True
     assert vague_res.clarity_score < 0.65
     assert len(vague_res.follow_up_questions) >= 1
+    assert "maize" not in vague_res.primary_result.answer.lower()
 
     refined_res = handlers["/ask"](
         FarmerQuery(query="beans and cassava", previous_query="how to plant")
     )
     assert refined_res.routing.extracted_crops == ["beans", "cassava"]
     assert "Beans" in refined_res.answer and "Cassava" in refined_res.answer
+
+
+def test_unclear_market_and_inventory_requests_do_not_assume_maize(tmp_path: Path):
+    orch = make_offline_orchestrator(tmp_path)
+
+    market_res = orch.handle_query(
+        FarmerQuery(query="What are the market prices?", use_llm_enhancement=False)
+    )
+    assert market_res.routing.selected_agent == "market_intel_agent"
+    assert market_res.needs_clarification is True
+    assert "maize" not in market_res.primary_result.answer.lower()
+
+    before = orch.db.list_inventory()
+    inventory_res = orch.handle_query(
+        FarmerQuery(query="Add 100 kg to storage", use_llm_enhancement=False)
+    )
+    assert inventory_res.routing.selected_agent == "inventory_agent"
+    assert "maize" not in inventory_res.primary_result.answer.lower()
+    assert orch.db.list_inventory() == before
+
+    disease_res = orch.handle_query(
+        FarmerQuery(query="What disease is affecting my crop?", use_llm_enhancement=False)
+    )
+    assert disease_res.routing.selected_agent == "pest_disease_agent"
+    assert "maize" not in disease_res.primary_result.answer.lower()
 
 
 def test_image_id_returns_not_sure_instead_of_maize_default(tmp_path: Path):
