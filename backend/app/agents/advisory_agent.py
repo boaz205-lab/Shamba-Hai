@@ -228,7 +228,19 @@ class AdvisoryAgent(BaseAgent):
         }
 
     def handle(self, ctx: AgentContext) -> AgentResult:
-        crops = ctx.crops or ([ctx.crop] if ctx.crop else ["maize"])
+        crops = ctx.crops or ([ctx.crop] if ctx.crop else [])
+        if not crops:
+            answer = (
+                "Which crop are you planning to plant? I can tailor planting, spacing, and fertilizer advice once I know."
+                if ctx.language == "en"
+                else "Unapanda zao gani? Nitaweza kutoa ushauri unaofaa kuhusu upandaji, nafasi na mbolea nikijua zao hilo."
+            )
+            return AgentResult(
+                agent_name=self.name,
+                language=ctx.language,
+                answer=answer,
+            )
+
         weather = self.apis.get_weather_and_soil_moisture(ctx.lat, ctx.lon)
         wiki = self.apis.get_wikipedia_summary("Good_agricultural_practice", lang="en")
         daily = weather["daily"]
