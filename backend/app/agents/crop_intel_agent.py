@@ -199,7 +199,19 @@ class CropIntelAgent(BaseAgent):
         }
 
     def handle(self, ctx: AgentContext) -> AgentResult:
-        crops = ctx.crops or ([ctx.crop] if ctx.crop else ["maize"])
+        crops = ctx.crops or ([ctx.crop] if ctx.crop else [])
+        if not crops:
+            answer = (
+                "Which crop would you like information about? I can then check its climate fit, varieties, and yield profile."
+                if ctx.language == "en"
+                else "Ungependa taarifa kuhusu zao gani? Nikijua, nitaangalia hali ya hewa inayolifaa, aina za mbegu na mavuno."
+            )
+            return AgentResult(
+                agent_name=self.name,
+                language=ctx.language,
+                answer=answer,
+            )
+
         weather = self.apis.get_weather_and_soil_moisture(ctx.lat, ctx.lon)
         nasa = self.apis.get_nasa_power_agro(ctx.lat, ctx.lon)
         cur_temp = float(weather["current"].get("temperature_2m", 22.0))
