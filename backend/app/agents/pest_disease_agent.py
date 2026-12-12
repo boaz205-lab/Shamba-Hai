@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from app.agents.base import BaseAgent
 from app.language import crop_display_name
@@ -60,21 +60,38 @@ class PestDiseaseAgent(BaseAgent):
     description_en = "Symptom triage, GBIF taxonomic ID, weather-driven fungal outbreak risk, and 3-tier IPM control."
     description_sw = "Utambuzi wa wadudu na magonjwa ya mazao, hatari ya ukungu kutokana na unyevu, na mbinu bora za udhibiti (IPM)."
 
-    def _match_issue(self, query: str, crop: str) -> dict[str, Any]:
+    def _match_issue(self, query: str, crop: str) -> Optional[dict[str, Any]]:
         lower = query.lower()
         best = None
         best_score = -1
         for entry in PEST_DISEASE_KB:
-            score = sum(2 for trig in entry["triggers"] if trig in lower)
+            trigger_matches = sum(2 for trig in entry["triggers"] if trig in lower)
+            score = trigger_matches
             if crop in entry["crops"]:
                 score += 1
             if score > best_score:
                 best_score = score
                 best = entry
-        return best or PEST_DISEASE_KB[0]
+        return best if best_score > 1 else None
 
     def handle(self, ctx: AgentContext) -> AgentResult:
-        crop = ctx.crop or "maize"
+        crop = ctx.crop
+        if not crop:
+            symptom_matches = recognize_symptoms(ctx.query, domain="crop")
+            answer = (
+                "Which crop is affected? I can assess the symptoms more accurately with the crop name."
+                if ctx.language == "en"
+                else "Ni zao gani limeathirika? Nitaweza kutathmini dalili kwa usahihi zaidi nikijua jina la zao."
+            )
+            return AgentResult(
+                agent_name=self.name,
+                language=ctx.language,
+                answer=answer,
+                data={
+                    "matched_symptoms": symptom_matches[0]["matched_symptoms"] if symptom_matches else [],
+                },
+            )
+
         symptom_matches = recognize_symptoms(ctx.query, domain="crop", subject=crop)
         if symptom_matches:
             top = symptom_matches[0]
@@ -91,6 +108,18 @@ class PestDiseaseAgent(BaseAgent):
             }
         else:
             matched_kb = self._match_issue(ctx.query, crop)
+            if matched_kb is None:
+                answer = (
+                    "What symptoms do you see, and how long have they been present?"
+                    if ctx.language == "en"
+                    else "Unaona dalili zipi, na zimekuwepo kwa muda gani?"
+                )
+                return AgentResult(
+                    agent_name=self.name,
+                    language=ctx.language,
+                    answer=answer,
+                    data={"matched_symptoms": []},
+                )
             issue = {**matched_kb, "matched_symptoms": [], "confidence": 0.55}
         crop_label = crop_display_name(crop, ctx.language)
 
