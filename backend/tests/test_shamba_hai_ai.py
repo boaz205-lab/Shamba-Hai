@@ -14,11 +14,17 @@ if str(BACKEND_DIR) not in sys.path:
 import app.config as cfg_mod
 from app.models import (
     FarmStartupConfigUpdate,
+    FarmEnvironmentSyncRequest,
+    FarmInventoryCreate,
+    FarmRecordCreate,
     FarmerQuery,
     ImageTelemetry,
     InventoryAdjustRequest,
     InventoryItemCreate,
+    SaleCreate,
     StorageConditionUpdate,
+    StorageFacilityCreate,
+    VeterinaryCheckupCreate,
 )
 from app.orchestrator import FarmerOrchestrator
 from app.services.free_apis import FreeAgriAPIs
@@ -133,8 +139,11 @@ def test_shamba_hai_inventory_storage_endpoints(tmp_path: Path):
     app = create_app(orchestrator=orch)
     handlers = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
 
+    facility = handlers["/api/storage/facilities"](
+        StorageFacilityCreate(name="Test Store", capacity_kg=500.0)
+    )["facility"]
     added = handlers["/api/inventory"](
-        InventoryItemCreate(crop="beans", quantity_kg=120.0, facility_id=1, moisture_pct=12.4)
+        InventoryItemCreate(crop="beans", quantity_kg=120.0, facility_id=facility["id"], moisture_pct=12.4)
     )
     item_id = added["item"]["id"]
     assert added["item"]["quantity_kg"] == 120.0
@@ -145,9 +154,100 @@ def test_shamba_hai_inventory_storage_endpoints(tmp_path: Path):
     assert adjusted["item"]["quantity_kg"] == 100.0
 
     updated_fac = handlers["/api/storage/facilities/{facility_id}/conditions"](
-        1, StorageConditionUpdate(current_temp_c=18.5, current_humidity_pct=54.0)
+        facility["id"], StorageConditionUpdate(current_temp_c=18.5, current_humidity_pct=54.0)
     )
     assert updated_fac["facility"]["current_humidity_pct"] == 54.0
+
+
+def test_old_demo_storage_rows_are_removed_without_deleting_farmer_stock(tmp_path: Path):
+    db_path = tmp_path / "legacy_storage.db"
+    db = InventoryStorageDB(db_path=db_path)
+    facility = db.create_facility(StorageFacilityCreate(name="Main Hermetic Granary", capacity_kg=10000.0))
+    db.add_inventory_item(
+        InventoryItemCreate(
+            crop="maize",
+            variety="H614D Hybrid",
+            quantity_kg=3200.0,
+            facility_id=facility["id"],
+            notes="Stored in PICS hermetic bags",
+        )
+    )
+    db.add_inventory_item(
+        InventoryItemCreate(
+            crop="maize",
+            variety="H614D Hybrid",
+            quantity_kg=100.0,
+            facility_id=facility["id"],
+            notes="Farmer's own stock",
+        )
+    )
+
+    migrated_db = InventoryStorageDB(db_path=db_path)
+    items = migrated_db.list_inventory(crop="maize")
+    assert len(items) == 1
+    assert items[0]["quantity_kg"] == 100.0
+    assert items[0]["notes"] == "Farmer's own stock"
+
+
+def test_farm_records_sales_vet_environment_and_inventory_persist_without_seed_data(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        cfg_mod,
+        "settings",
+        replace(cfg_mod.settings, config_path=tmp_path / "farm_config.json"),
+    )
+    orch = make_offline_orchestrator(tmp_path)
+    orch.apis.get_soilgrids_properties = lambda *_: {  # type: ignore[method-assign]
+        "live": True, "api": "Soil source", "ph": 6.4, "clay_pct": 24.0,
+    }
+    orch.apis.get_weather_and_soil_moisture = lambda *_: {  # type: ignore[method-assign]
+        "live": True, "api": "Weather source", "current": {"temperature_2m": 22.0},
+    }
+    orch.apis.get_nasa_power_agro = lambda *_: {  # type: ignore[method-assign]
+        "live": False, "api": "Climate fallback", "avg_temp_c": 20.0,
+    }
+    app = create_app(orchestrator=orch)
+    handlers = {
+        (route.path, method): route.endpoint
+        for route in app.routes
+        if hasattr(route, "endpoint")
+        for method in (route.methods or set())
+    }
+
+    assert handlers[("/api/storage/facilities", "GET")]()["facilities"] == []
+    assert handlers[("/api/inventory", "GET")]()["items"] == []
+
+    animal_record = handlers[("/api/farm/records", "POST")](FarmRecordCreate(
+        farm_type="animals", name="Chicken", quantity=25, category="kienyeji", purpose="commercial"
+    ))["record"]
+    crop_record = handlers[("/api/farm/records", "POST")](FarmRecordCreate(
+        farm_type="crops", name="Maize", quantity=2.5, purpose="domestic"
+    ))["record"]
+    assert animal_record["category"] == "kienyeji"
+    assert crop_record["quantity"] == 2.5
+
+    checkup = handlers[("/api/farm/veterinary-checkups", "POST")](VeterinaryCheckupCreate(
+        farm_record_id=animal_record["id"],
+        checkup_date="2026-01-10",
+        vet_comments="Vaccinated; healthy.",
+        next_checkup_date="2026-07-10",
+    ))["checkup"]
+    assert checkup["vet_comments"] == "Vaccinated; healthy."
+    assert checkup["next_checkup_date"] == "2026-07-10"
+
+    sale = handlers[("/api/sales", "POST")](SaleCreate(product="Eggs", quantity=12, unit="dozen", unit_cost=300, sale_date="2026-01-11"))["sale"]
+    assert sale["gross_cost"] == 3600
+
+    supply = handlers[("/api/farm/inventory", "POST")](FarmInventoryCreate(item_name="Layer mash", category="feed", quantity=50, unit="kg"))["item"]
+    assert supply["quantity"] == 50
+
+    saved_config = handlers[("/api/config", "POST")](
+        FarmStartupConfigUpdate(location="Njoro", lat=-0.3335, lon=35.9431, geocode_if_location_only=False)
+    )
+    snapshot = handlers[("/api/farm/environment/sync", "POST")](FarmEnvironmentSyncRequest(soil_type="Loam"))["snapshot"]
+    assert snapshot["location"] == saved_config.location
+    assert snapshot["soil_data"]["ph"] == 6.4
+    assert snapshot["climate_data"]["weather"]["current"]["temperature_2m"] == 22.0
+    assert "Climate fallback" not in snapshot["sources"]
 
 
 def test_local_geocoding_and_startup_prompt_config(tmp_path: Path, monkeypatch):
@@ -343,6 +443,7 @@ def test_unclear_market_and_inventory_requests_do_not_assume_maize(tmp_path: Pat
 
 def test_agent_requested_input_keeps_followup_open_and_uses_reply_context(tmp_path: Path):
     orch = make_offline_orchestrator(tmp_path)
+    orch.db.create_facility(StorageFacilityCreate(name="Farmer store", capacity_kg=1000.0))
     before = orch.db.list_inventory()
 
     first = orch.handle_query(

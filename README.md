@@ -42,13 +42,14 @@ The frontend is a React + TypeScript PWA dashboard. The backend is a FastAPI app
 
 ### Farm inventory and storage
 
-- Seeded storage facilities and sample inventory when the SQLite database is empty
+- Empty database on first run; no demonstration farm or stock records are inserted
 - Track crop, quantity, moisture, grade, shelf life, facility, and notes
 - View capacity utilization and estimated stock value
 - Add or dispatch batches
 - First-expiry-first-out guidance
 - Facility temperature and humidity conditions
 - Spoilage and high-risk batch alerts
+- Record crops or livestock, veterinary checkups, location-based soil/climate snapshots, sales, and feed/fertilizer inventory
 
 ### Farm configuration
 
@@ -266,9 +267,10 @@ Live camera identification requires a browser that allows camera access and may 
 ### Manage inventory
 
 1. Open the left menu and select **Farm Inventory**.
-2. Review facility capacity, batch quantities, expiry, and risk.
-3. Add a harvest batch with crop, quantity, moisture, and facility.
-4. Ask the inventory agent to inspect or process stock through the chat.
+2. Add a storage facility before entering stored crop batches; facilities and stock start empty.
+3. Add harvest batches with crop, quantity, moisture, and facility.
+4. Use **Farm Records** to track livestock/crops, veterinary checkups, soil and climate history, sales, feed, and fertilizer.
+5. Ask the inventory agent to inspect or process stored crop stock through the chat.
 
 For natural-language inventory commands, include an action and quantity, for example:
 
@@ -297,6 +299,12 @@ For uploaded images, the image agent decodes and validates the image, performs O
 | `GET` | `/api/agents` | List agents and sample routing keywords |
 | `GET` | `/api/config` | Read startup/runtime configuration |
 | `POST` | `/api/config` | Update and persist startup/runtime configuration |
+| `GET` / `POST` | `/api/farm/records` | List or add animal/crop records and quantities |
+| `GET` / `POST` | `/api/farm/veterinary-checkups` | List or add veterinary checkups, comments, and next visit dates |
+| `GET` | `/api/farm/environment` | Read saved soil and climate snapshots |
+| `POST` | `/api/farm/environment/sync` | Fetch live soil/climate data for configured farm coordinates and save a dated snapshot |
+| `GET` / `POST` | `/api/sales` | List or add sales; gross cost is calculated as quantity × unit cost |
+| `GET` / `POST` | `/api/farm/inventory` | List or add feed and fertilizer quantities |
 | `POST` | `/ask` | Main conversational and image-identification endpoint |
 | `POST` | `/api/ask` | Alias for `/ask` |
 | `POST` | `/api/identify-image` | Image identification through the normal orchestrator |
@@ -307,6 +315,20 @@ For uploaded images, the image agent decodes and validates the image, performs O
 | `GET` | `/api/inventory` | Inventory batches and summary |
 | `POST` | `/api/inventory` | Add a stock batch |
 | `POST` | `/api/inventory/{item_id}/adjust` | Adjust stock quantity |
+
+Farm record input example:
+
+```json
+{
+  "farm_type": "animals",
+  "name": "Chicken",
+  "quantity": 40,
+  "category": "layers",
+  "purpose": "commercial"
+}
+```
+
+For crops, set `farm_type` to `"crops"`, provide the crop name, and omit `category`. Animal categories are `dairy`, `beef`, `broiler`, `layers`, `hybrid`, and `kienyeji`; purpose is `commercial` or `domestic`. Veterinary checkups are linked to an animal farm record. The environment sync uses the saved farm location/coordinates and stores only live API soil/climate readings alongside any farmer-entered soil type; unavailable external readings are not filled with sample values. Sales gross cost is computed server-side.
 
 Example text request:
 
