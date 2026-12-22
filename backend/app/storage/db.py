@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -7,7 +8,14 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from app.config import settings
-from app.models import InventoryItemCreate, StorageFacilityCreate
+from app.models import (
+    FarmInventoryCreate,
+    FarmRecordCreate,
+    InventoryItemCreate,
+    SaleCreate,
+    StorageFacilityCreate,
+    VeterinaryCheckupCreate,
+)
 
 
 class InventoryStorageDB:
@@ -17,7 +25,7 @@ class InventoryStorageDB:
         self.db_path = Path(db_path or settings.db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
-        self._seed_if_empty()
+        self._remove_demo_seed_data()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -72,48 +80,266 @@ class InventoryStorageDB:
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (item_id) REFERENCES inventory_items(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS farm_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    farm_type TEXT NOT NULL CHECK (farm_type IN ('animals', 'crops')),
+                    name TEXT NOT NULL,
+                    quantity REAL NOT NULL CHECK (quantity > 0),
+                    category TEXT,
+                    purpose TEXT NOT NULL CHECK (purpose IN ('commercial', 'domestic')),
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS veterinary_checkups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    farm_record_id INTEGER NOT NULL,
+                    checkup_date TEXT NOT NULL,
+                    vet_comments TEXT NOT NULL,
+                    next_checkup_date TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (farm_record_id) REFERENCES farm_records(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS farm_environment_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    location TEXT NOT NULL,
+                    latitude REAL NOT NULL,
+                    longitude REAL NOT NULL,
+                    soil_type TEXT,
+                    soil_data_json TEXT NOT NULL,
+                    climate_data_json TEXT NOT NULL,
+                    sources_json TEXT NOT NULL,
+                    captured_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS sales (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    product TEXT NOT NULL,
+                    quantity REAL NOT NULL CHECK (quantity > 0),
+                    unit TEXT NOT NULL,
+                    unit_cost REAL NOT NULL CHECK (unit_cost >= 0),
+                    gross_cost REAL NOT NULL CHECK (gross_cost >= 0),
+                    sale_date TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS farm_inventory (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    item_name TEXT NOT NULL,
+                    category TEXT NOT NULL CHECK (category IN ('feed', 'fertilizer')),
+                    quantity REAL NOT NULL CHECK (quantity > 0),
+                    unit TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
-    def _seed_if_empty(self) -> None:
+    def _remove_demo_seed_data(self) -> None:
+        """Remove the exact sample batches and facilities added by older releases."""
         with self._connect() as conn:
-            count = conn.execute("SELECT COUNT(*) FROM storage_facilities").fetchone()[0]
-            if count > 0:
-                return
-
-            now = datetime.now(timezone.utc)
-            now_iso = now.isoformat()
-
-            facilities = [
-                ("Main Hermetic Granary", "hermetic_store", "Nakuru North", 10000.0, 18.0, 55.0, 20.5, 58.0, now_iso),
-                ("Cold Room A", "cold_room", "Nakuru Packhouse", 3500.0, 8.0, 88.0, 9.2, 86.0, now_iso),
-                ("Dry Grain Silo 1", "silo", "Nakuru Central", 15000.0, 20.0, 50.0, 24.5, 67.0, now_iso),
-            ]
+            sample_batches = (
+                ("maize", "H614D Hybrid", 3200.0, "Stored in PICS hermetic bags"),
+                ("beans", "Rosecoco GLP2", 950.0, "Clean sorted dry beans"),
+                ("potatoes", "Shangi", 1400.0, "Ventilated crates in cold room"),
+                ("tomatoes", "Rio Grande", 420.0, "Needs quick market dispatch"),
+                ("sorghum", "Gadam", 1800.0, "Monitor silo humidity closely"),
+            )
             conn.executemany(
                 """
-                INSERT INTO storage_facilities (
-                    name, facility_type, location, capacity_kg,
-                    target_temp_c, target_humidity_pct, current_temp_c, current_humidity_pct, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                DELETE FROM inventory_items
+                WHERE LOWER(crop) = LOWER(?) AND variety = ? AND quantity_kg = ? AND notes = ?
+                  AND facility_id IN (
+                    SELECT id FROM storage_facilities
+                    WHERE name IN ('Main Hermetic Granary', 'Cold Room A', 'Dry Grain Silo 1')
+                  )
                 """,
-                facilities,
+                sample_batches,
+            )
+            conn.execute(
+                """
+                DELETE FROM storage_facilities
+                WHERE name IN ('Main Hermetic Granary', 'Cold Room A', 'Dry Grain Silo 1')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM inventory_items WHERE facility_id = storage_facilities.id
+                  )
+                """
             )
 
-            items = [
-                ("maize", "H614D Hybrid", 3200.0, 1, 12.8, "Grade A", now_iso, (now + timedelta(days=150)).isoformat(), 42.0, "Stored in PICS hermetic bags"),
-                ("beans", "Rosecoco GLP2", 950.0, 1, 13.5, "Grade A", now_iso, (now + timedelta(days=120)).isoformat(), 110.0, "Clean sorted dry beans"),
-                ("potatoes", "Shangi", 1400.0, 2, 78.0, "Grade A", now_iso, (now + timedelta(days=21)).isoformat(), 35.0, "Ventilated crates in cold room"),
-                ("tomatoes", "Rio Grande", 420.0, 2, 92.0, "Grade B", now_iso, (now + timedelta(days=5)).isoformat(), 55.0, "Needs quick market dispatch"),
-                ("sorghum", "Gadam", 1800.0, 3, 14.9, "Grade A", now_iso, (now + timedelta(days=95)).isoformat(), 48.0, "Monitor silo humidity closely"),
-            ]
-            conn.executemany(
+    @staticmethod
+    def _record_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return dict(row)
+
+    def list_farm_records(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM farm_records ORDER BY id DESC").fetchall()
+            return [self._record_dict(row) for row in rows]
+
+    def create_farm_record(self, payload: FarmRecordCreate) -> dict[str, Any]:
+        with self._connect() as conn:
+            cur = conn.execute(
                 """
-                INSERT INTO inventory_items (
-                    crop, variety, quantity_kg, facility_id, moisture_pct,
-                    grade, stored_at, expires_at, unit_cost_kes, notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO farm_records (farm_type, name, quantity, category, purpose, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                items,
+                (
+                    payload.farm_type,
+                    payload.name.strip(),
+                    payload.quantity,
+                    payload.category,
+                    payload.purpose,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            row = conn.execute("SELECT * FROM farm_records WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return self._record_dict(row)
+
+    def list_veterinary_checkups(self, farm_record_id: Optional[int] = None) -> list[dict[str, Any]]:
+        sql = """
+            SELECT v.*, f.name AS animal_name
+            FROM veterinary_checkups v
+            JOIN farm_records f ON f.id = v.farm_record_id
+        """
+        params: tuple[Any, ...] = ()
+        if farm_record_id is not None:
+            sql += " WHERE v.farm_record_id = ?"
+            params = (farm_record_id,)
+        sql += " ORDER BY v.checkup_date DESC, v.id DESC"
+        with self._connect() as conn:
+            return [self._record_dict(row) for row in conn.execute(sql, params).fetchall()]
+
+    def create_veterinary_checkup(self, payload: VeterinaryCheckupCreate) -> dict[str, Any]:
+        with self._connect() as conn:
+            farm_record = conn.execute(
+                "SELECT farm_type FROM farm_records WHERE id = ?", (payload.farm_record_id,)
+            ).fetchone()
+            if not farm_record or farm_record["farm_type"] != "animals":
+                raise ValueError(f"Animal farm record id={payload.farm_record_id} not found")
+            cur = conn.execute(
+                """
+                INSERT INTO veterinary_checkups (
+                    farm_record_id, checkup_date, vet_comments, next_checkup_date, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    payload.farm_record_id,
+                    payload.checkup_date.isoformat(),
+                    payload.vet_comments.strip(),
+                    payload.next_checkup_date.isoformat(),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT v.*, f.name AS animal_name FROM veterinary_checkups v
+                JOIN farm_records f ON f.id = v.farm_record_id WHERE v.id = ?
+                """,
+                (cur.lastrowid,),
+            ).fetchone()
+            return self._record_dict(row)
+
+    def list_environment_snapshots(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM farm_environment_snapshots ORDER BY captured_at DESC, id DESC"
+            ).fetchall()
+            result = []
+            for row in rows:
+                record = self._record_dict(row)
+                record["soil_data"] = json.loads(record.pop("soil_data_json"))
+                record["climate_data"] = json.loads(record.pop("climate_data_json"))
+                record["sources"] = json.loads(record.pop("sources_json"))
+                result.append(record)
+            return result
+
+    def create_environment_snapshot(
+        self,
+        *,
+        location: str,
+        latitude: float,
+        longitude: float,
+        soil_type: Optional[str],
+        soil_data: dict[str, Any],
+        climate_data: dict[str, Any],
+        sources: list[str],
+    ) -> dict[str, Any]:
+        captured_at = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO farm_environment_snapshots (
+                    location, latitude, longitude, soil_type, soil_data_json,
+                    climate_data_json, sources_json, captured_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    location,
+                    latitude,
+                    longitude,
+                    soil_type.strip() if soil_type else None,
+                    json.dumps(soil_data),
+                    json.dumps(climate_data),
+                    json.dumps(sources),
+                    captured_at,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM farm_environment_snapshots WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+            record = self._record_dict(row)
+            record["soil_data"] = json.loads(record.pop("soil_data_json"))
+            record["climate_data"] = json.loads(record.pop("climate_data_json"))
+            record["sources"] = json.loads(record.pop("sources_json"))
+            return record
+
+    def list_sales(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM sales ORDER BY sale_date DESC, id DESC").fetchall()
+            return [self._record_dict(row) for row in rows]
+
+    def create_sale(self, payload: SaleCreate) -> dict[str, Any]:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO sales (product, quantity, unit, unit_cost, gross_cost, sale_date, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    payload.product.strip(),
+                    payload.quantity,
+                    payload.unit,
+                    payload.unit_cost,
+                    round(payload.quantity * payload.unit_cost, 2),
+                    payload.sale_date.isoformat(),
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            return self._record_dict(
+                conn.execute("SELECT * FROM sales WHERE id = ?", (cur.lastrowid,)).fetchone()
+            )
+
+    def list_farm_inventory(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM farm_inventory ORDER BY id DESC").fetchall()
+            return [self._record_dict(row) for row in rows]
+
+    def create_farm_inventory_item(self, payload: FarmInventoryCreate) -> dict[str, Any]:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO farm_inventory (item_name, category, quantity, unit, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    payload.item_name.strip(),
+                    payload.category,
+                    payload.quantity,
+                    payload.unit,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            return self._record_dict(
+                conn.execute("SELECT * FROM farm_inventory WHERE id = ?", (cur.lastrowid,)).fetchone()
             )
 
     def list_facilities(self) -> list[dict[str, Any]]:

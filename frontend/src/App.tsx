@@ -1,4 +1,5 @@
 import { type ChangeEvent, type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import FarmRecords from "./components/FarmRecords";
 import "./App.css";
 
 interface ImageTelemetry {
@@ -384,7 +385,7 @@ function LiveScanIcon() {
 
 function App() {
   const [sidebarTab, setSidebarTab] = useState<"history" | "settings">("history");
-  const [activePage, setActivePage] = useState<"chat" | "inventory">("chat");
+  const [activePage, setActivePage] = useState<"chat" | "inventory" | "farm-records">("chat");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isDesktopViewport, setIsDesktopViewport] = useState(() => window.matchMedia("(min-width: 769px)").matches);
@@ -450,10 +451,12 @@ function App() {
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [summary, setSummary] = useState<StorageSummary | null>(null);
 
-  const [addCrop, setAddCrop] = useState("maize");
-  const [addQty, setAddQty] = useState("250");
-  const [addMoisture, setAddMoisture] = useState("12.5");
-  const [addFacilityId, setAddFacilityId] = useState("1");
+  const [addCrop, setAddCrop] = useState("");
+  const [addQty, setAddQty] = useState("");
+  const [addMoisture, setAddMoisture] = useState("");
+  const [addFacilityId, setAddFacilityId] = useState("");
+  const [facilityName, setFacilityName] = useState("");
+  const [facilityCapacity, setFacilityCapacity] = useState("");
   const [stockMsg, setStockMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   const isSw = language === "sw";
@@ -1078,6 +1081,33 @@ function App() {
     }
   }
 
+  async function handleAddFacility(e: FormEvent) {
+    e.preventDefault();
+    setStockMsg(null);
+    try {
+      const res = await fetch("/api/storage/facilities", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: facilityName.trim(),
+          location: location.trim(),
+          capacity_kg: Number(facilityCapacity),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to add storage facility.");
+      setFacilityName("");
+      setAddFacilityId(String(data.facility.id));
+      setStockMsg({ type: "ok", text: isSw ? "Ghala limehifadhiwa." : "Storage facility saved." });
+      await loadStorage();
+    } catch (cause) {
+      setStockMsg({
+        type: "err",
+        text: cause instanceof Error ? cause.message : (isSw ? "Imeshindikana kuhifadhi ghala." : "Unable to save storage facility."),
+      });
+    }
+  }
+
   return (
     <div className="shamba-shell">
       <a href="#main-content" className="skip-link">
@@ -1208,6 +1238,20 @@ function App() {
           >
             <InventoryIcon />
             <span className="sidebar-tab-label">{isSw ? "Akiba ya Shamba" : "Farm Inventory"}</span>
+          </button>
+          <button
+            type="button"
+            id="tab-farm-records"
+            title={isSw ? "Rekodi za Shamba" : "Farm Records"}
+            aria-current={activePage === "farm-records" ? "page" : undefined}
+            className={`sidebar-tab ${activePage === "farm-records" ? "active" : ""}`}
+            onClick={() => {
+              setActivePage("farm-records");
+              setSidebarOpen(false);
+            }}
+          >
+            <InventoryIcon />
+            <span className="sidebar-tab-label">{isSw ? "Rekodi za Shamba" : "Farm Records"}</span>
           </button>
           <button
             type="button"
@@ -1470,7 +1514,9 @@ function App() {
       )}
 
       <div className={`shamba-workspace ${activePage === "chat" ? "has-status-panel" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-        {activePage === "inventory" ? (
+        {activePage === "farm-records" ? (
+          <FarmRecords isSw={isSw} location={location} />
+        ) : activePage === "inventory" ? (
           <main id="main-content" className="inventory-page" aria-label={isSw ? "Akiba ya Shamba" : "Farm Inventory"}>
             <div className="inventory-page-header">
               <div>
@@ -1528,6 +1574,27 @@ function App() {
               ))}
             </div>
 
+            {facilities.length === 0 && (
+              <section className="facility-card">
+                <h3 style={{ fontSize: "1rem", margin: "0 0 10px" }}>
+                  {isSw ? "Sajili ghala lako la kwanza" : "Add your first storage facility"}
+                </h3>
+                <form onSubmit={handleAddFacility}>
+                  <div className="two-col">
+                    <div className="field-group">
+                      <label htmlFor="facility-name">{isSw ? "Jina la ghala" : "Facility name"}</label>
+                      <input id="facility-name" className="shamba-input" required value={facilityName} onChange={(e) => setFacilityName(e.target.value)} />
+                    </div>
+                    <div className="field-group">
+                      <label htmlFor="facility-capacity">{isSw ? "Uwezo (kg)" : "Capacity (kg)"}</label>
+                      <input id="facility-capacity" className="shamba-input" type="number" min="1" step="any" required value={facilityCapacity} onChange={(e) => setFacilityCapacity(e.target.value)} />
+                    </div>
+                  </div>
+                  <button type="submit" className="shamba-btn primary">{isSw ? "Hifadhi Ghala" : "Save Facility"}</button>
+                </form>
+              </section>
+            )}
+
             <h3 style={{ fontSize: "1rem", margin: "16px 0 8px" }}>
               {isSw ? "Akiba Iliyopo (FEFO)" : "Stored Crop Batches (FEFO)"}
             </h3>
@@ -1557,6 +1624,7 @@ function App() {
                       </td>
                     </tr>
                   ))}
+                  {items.length === 0 && <tr><td colSpan={4} className="muted-meta">{isSw ? "Hakuna akiba iliyosajiliwa." : "No crop stock recorded yet."}</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -1618,7 +1686,7 @@ function App() {
                     </select>
                   </div>
                 </div>
-                <button type="submit" className="shamba-btn primary" style={{ width: "100%" }}>
+                <button type="submit" className="shamba-btn primary" style={{ width: "100%" }} disabled={facilities.length === 0}>
                   {isSw ? "Hifadhi Mavuno" : "Store Harvest Batch"}
                 </button>
               </form>

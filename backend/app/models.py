@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 LanguageCode = Literal["en", "sw"]
 
@@ -118,6 +119,52 @@ class InventoryAdjustRequest(BaseModel):
     delta_kg: float = Field(..., description="Positive to add stock, negative to dispatch/sell/spoilage")
     action: str = Field(default="adjust", description="restock | dispatch | sell | spoilage | adjust")
     notes: str = Field(default="")
+
+
+class FarmRecordCreate(BaseModel):
+    farm_type: Literal["animals", "crops"]
+    name: str = Field(..., min_length=1, max_length=120)
+    quantity: float = Field(..., gt=0)
+    category: Optional[Literal["dairy", "beef", "broiler", "layers", "hybrid", "kienyeji"]] = None
+    purpose: Literal["commercial", "domestic"]
+
+    @model_validator(mode="after")
+    def validate_category(self) -> "FarmRecordCreate":
+        if self.farm_type == "crops" and self.category is not None:
+            raise ValueError("Categories are only supported for animal records")
+        return self
+
+
+class VeterinaryCheckupCreate(BaseModel):
+    farm_record_id: int = Field(..., ge=1)
+    checkup_date: date
+    vet_comments: str = Field(..., min_length=1, max_length=4000)
+    next_checkup_date: date
+
+    @model_validator(mode="after")
+    def validate_dates(self) -> "VeterinaryCheckupCreate":
+        if self.next_checkup_date < self.checkup_date:
+            raise ValueError("Next checkup date cannot be before the current checkup date")
+        return self
+
+
+class FarmEnvironmentSyncRequest(BaseModel):
+    soil_type: Optional[str] = Field(default=None, max_length=120)
+
+
+class SaleCreate(BaseModel):
+    product: str = Field(..., min_length=1, max_length=120)
+    quantity: float = Field(..., gt=0)
+    unit: str = Field(default="unit", min_length=1, max_length=30)
+    unit_cost: float = Field(..., ge=0)
+    sale_date: date = Field(default_factory=date.today)
+
+
+class FarmInventoryCreate(BaseModel):
+    item_name: str = Field(..., min_length=1, max_length=120)
+    category: Literal["feed", "fertilizer"]
+    quantity: float = Field(..., gt=0)
+    unit: str = Field(default="kg", min_length=1, max_length=30)
 
 
 class FarmStartupConfig(BaseModel):

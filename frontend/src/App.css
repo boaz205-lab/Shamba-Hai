@@ -853,6 +853,24 @@
   margin-bottom: 18px;
 }
 
+.farm-record-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.farm-records-two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.record-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin-top: 12px;
+}
+
 /* Reference-inspired three-panel chat workspace */
 .shamba-header {
   min-height: 66px;
