@@ -341,6 +341,31 @@ def test_unclear_market_and_inventory_requests_do_not_assume_maize(tmp_path: Pat
     assert "maize" not in disease_res.primary_result.answer.lower()
 
 
+def test_agent_requested_input_keeps_followup_open_and_uses_reply_context(tmp_path: Path):
+    orch = make_offline_orchestrator(tmp_path)
+    before = orch.db.list_inventory()
+
+    first = orch.handle_query(
+        FarmerQuery(query="Add 100 kg to storage", use_llm_enhancement=False)
+    )
+    assert first.needs_clarification is True
+    assert first.follow_up_questions
+    assert "Which crop" in first.follow_up_questions[0]
+    assert orch.db.list_inventory() == before
+
+    beans_before = sum(item["quantity_kg"] for item in orch.db.list_inventory(crop="beans"))
+    resolved = orch.handle_query(
+        FarmerQuery(
+            query="beans",
+            previous_query=first.query,
+            use_llm_enhancement=False,
+        )
+    )
+    assert resolved.needs_clarification is False
+    beans_after = sum(item["quantity_kg"] for item in orch.db.list_inventory(crop="beans"))
+    assert beans_after == beans_before + 100
+
+
 def test_image_id_returns_not_sure_instead_of_maize_default(tmp_path: Path):
     orch = make_offline_orchestrator(tmp_path)
     app = create_app(orchestrator=orch)

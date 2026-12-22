@@ -402,6 +402,15 @@ class FarmerOrchestrator:
                 else "Would you like a pest-control and fertilizer top-dressing schedule for these crops?"
             )
 
+        # Some agents explicitly ask for required input and return no result data.
+        # Keep those turns open so the reply is routed with the original request.
+        if not primary_result.data and "?" in primary_result.answer:
+            score = min(score, 0.5)
+            if not followups:
+                question = primary_result.answer.split("?", 1)[0].strip() + "?"
+                if question != "?":
+                    followups.append(question)
+
         clarity_score = round(max(0.1, min(1.0, score)), 2)
         needs_clarification = clarity_score < 0.65
         return clarity_score, needs_clarification, followups[:3]
